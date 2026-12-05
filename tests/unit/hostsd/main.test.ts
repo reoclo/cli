@@ -1,13 +1,24 @@
 import { messageOf, rejectionOf } from "../../helpers/rejection";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import net from "node:net";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHostsd, type HostsdHandle, type HostsdOptions } from "../../../src/hostsd/main";
 import { BLOCK_BEGIN, BLOCK_END, renderBlock } from "../../../src/tunnels/hosts-block";
 import { HostsClient, HostsError } from "../../../src/tunnels/hosts-client";
 import { freePort } from "../../helpers/fake-ws-gateway";
+import { MeshInterface } from "../../../src/hostsd/mesh";
 
 const SYSTEM = "127.0.0.1\tlocalhost\n::1 localhost\n";
 let dir: string;
@@ -32,7 +43,16 @@ afterEach(async () => {
 });
 
 function writeConfig(extra: Record<string, unknown> = {}): void {
-  writeFileSync(configFile, JSON.stringify({ version: 1, uid: process.getuid?.() ?? 0, allow_suffixes: [], port_443: false, ...extra }));
+  writeFileSync(
+    configFile,
+    JSON.stringify({
+      version: 1,
+      uid: process.getuid?.() ?? 0,
+      allow_suffixes: [],
+      port_443: false,
+      ...extra,
+    }),
+  );
 }
 
 async function start(extra: Partial<HostsdOptions> = {}): Promise<HostsdHandle> {
@@ -68,11 +88,66 @@ function raw(line: string): Promise<Record<string, unknown>> {
 }
 
 describe("the hosts helper", () => {
+  it("keeps version 1 hosts working while refusing mesh with a setup instruction", async () => {
+    writeConfig();
+    await start();
+    const client = new HostsClient(socketPath);
+    expect((await client.set(["a.localhost"])).entries).toBe(1);
+    expect(messageOf(await rejectionOf(client.meshStatus()))).toContain("reoclo hosts setup");
+  });
+  it("serves version 2 mesh operations and rejects invalid requests before touching the interface", async () => {
+    writeConfig({ version: 2, mesh: { wireguard_go: "/usr/local/libexec/wireguard-go" } });
+    const commands: string[] = [];
+    let running = false;
+    const mesh = new MeshInterface({
+      platform: "linux",
+      run: (cmd, args) => {
+        commands.push([cmd, ...args].join(" "));
+        return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+      },
+      launch: () => {
+        running = true;
+        return Promise.resolve({
+          name: "reoclo0",
+          alive: () => running,
+          exchange: () => Promise.resolve("errno=0\n\n"),
+          stop: () => {
+            running = false;
+            return Promise.resolve();
+          },
+        });
+      },
+    });
+    await start({ mesh });
+    const client = new HostsClient(socketPath);
+    expect((await client.status()).mesh).toBe(true);
+    expect(await raw(JSON.stringify({ op: "mesh_up", private_key: "secret" }))).toEqual({
+      ok: false,
+      error: "invalid mesh request: check the address, keys and peer routes",
+    });
+    expect(commands).toEqual([]);
+    expect(
+      await client.meshUp({
+        address: "100.80.0.1",
+        private_key: Buffer.alloc(32, 1).toString("base64"),
+        listen_port: 51821,
+        peers: [],
+      }),
+    ).toMatchObject({ running: true, interface: "reoclo0" });
+    expect((await client.meshStatus()).running).toBe(true);
+    expect((await client.meshDown()).running).toBe(false);
+    expect(running).toBe(false);
+  });
   it("answers status with its version, allowlist and entry count", async () => {
     writeConfig({ allow_suffixes: ["internal"] });
     await start();
     const status = await new HostsClient(socketPath).status();
-    expect(status).toMatchObject({ version: "test", entries: 0, suffixes: ["internal"], relay: { enabled: false, listening: false } });
+    expect(status).toMatchObject({
+      version: "test",
+      entries: 0,
+      suffixes: ["internal"],
+      relay: { enabled: false, listening: false },
+    });
   });
 
   it("creates the socket directory 0700 and the socket 0600", async () => {
@@ -85,9 +160,14 @@ describe("the hosts helper", () => {
   it("writes the block, leaves other lines alone and flushes the DNS cache", async () => {
     writeConfig();
     await start();
-    const status = await new HostsClient(socketPath).set(["b.reoclo.localhost", "a.reoclo.localhost"]);
+    const status = await new HostsClient(socketPath).set([
+      "b.reoclo.localhost",
+      "a.reoclo.localhost",
+    ]);
     expect(status.entries).toBe(2);
-    expect(readFileSync(hostsFile, "utf8")).toBe(`${SYSTEM}${renderBlock(["a.reoclo.localhost", "b.reoclo.localhost"])}`);
+    expect(readFileSync(hostsFile, "utf8")).toBe(
+      `${SYSTEM}${renderBlock(["a.reoclo.localhost", "b.reoclo.localhost"])}`,
+    );
     expect(flushes).toBe(1);
   });
 
@@ -128,10 +208,19 @@ describe("the hosts helper", () => {
     writeConfig({ allow_suffixes: ["internal"] });
     await start();
     const client = new HostsClient(socketPath);
-    for (const bad of ["github.com", "evil.example.com", "localhost", "a.internal.com", "not a host", "UPPER.reoclo.localhost"]) {
+    for (const bad of [
+      "github.com",
+      "evil.example.com",
+      "localhost",
+      "a.internal.com",
+      "not a host",
+      "UPPER.reoclo.localhost",
+    ]) {
       expect(await rejectionOf(client.set([bad]))).toBeInstanceOf(HostsError);
     }
-    expect(messageOf(await rejectionOf(client.set(["ok.reoclo.localhost", "github.com"])))).toMatch(/allowed suffix/);
+    expect(messageOf(await rejectionOf(client.set(["ok.reoclo.localhost", "github.com"])))).toMatch(
+      /allowed suffix/,
+    );
     expect(readFileSync(hostsFile, "utf8")).toBe(SYSTEM);
     expect(await client.set(["db.internal"])).toBeDefined();
   });
@@ -140,7 +229,9 @@ describe("the hosts helper", () => {
     writeConfig();
     await start();
     const many = Array.from({ length: 513 }, (_, i) => `h${i}.reoclo.localhost`);
-    expect(messageOf(await rejectionOf(new HostsClient(socketPath).set(many)))).toMatch(/at most 512/);
+    expect(messageOf(await rejectionOf(new HostsClient(socketPath).set(many)))).toMatch(
+      /at most 512/,
+    );
     const ok = Array.from({ length: 512 }, (_, i) => `h${i}.reoclo.localhost`);
     expect((await new HostsClient(socketPath).set(ok)).entries).toBe(512);
   });
@@ -148,8 +239,16 @@ describe("the hosts helper", () => {
   it("has no field for an address, and rejects unknown ops and fields", async () => {
     writeConfig();
     await start();
-    expect(await raw(JSON.stringify({ op: "set", entries: ["a.reoclo.localhost"], address: "10.0.0.1" }))).toMatchObject({ ok: false });
-    expect(await raw(JSON.stringify({ op: "set", entries: [{ host: "a.reoclo.localhost", addr: "10.0.0.1" }] }))).toMatchObject({ ok: false });
+    expect(
+      await raw(
+        JSON.stringify({ op: "set", entries: ["a.reoclo.localhost"], address: "10.0.0.1" }),
+      ),
+    ).toMatchObject({ ok: false });
+    expect(
+      await raw(
+        JSON.stringify({ op: "set", entries: [{ host: "a.reoclo.localhost", addr: "10.0.0.1" }] }),
+      ),
+    ).toMatchObject({ ok: false });
     const wipe = await raw(JSON.stringify({ op: "wipe" }));
     expect(wipe["ok"]).toBe(false);
     expect(String(wipe["error"])).toContain("unknown op");
@@ -162,7 +261,9 @@ describe("the hosts helper", () => {
     writeFileSync(hostsFile, `${SYSTEM}${BLOCK_BEGIN}\n127.0.0.1 a.reoclo.localhost\n`);
     writeConfig();
     await start();
-    expect(messageOf(await rejectionOf(new HostsClient(socketPath).set(["b.reoclo.localhost"])))).toMatch(/damaged/);
+    expect(
+      messageOf(await rejectionOf(new HostsClient(socketPath).set(["b.reoclo.localhost"]))),
+    ).toMatch(/damaged/);
     expect(readFileSync(hostsFile, "utf8")).toContain(BLOCK_BEGIN);
     expect(readFileSync(hostsFile, "utf8")).not.toContain(BLOCK_END);
   });

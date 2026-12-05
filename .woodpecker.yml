@@ -78,6 +78,19 @@ steps:
       - bun install --frozen-lockfile --ignore-scripts
       - bun run skills:check
 
+  # Shared build prerequisite for every step that compiles the bundled VPN.
+  - name: wireguard-toolchain
+    image: golang:1.23.5@sha256:e213430692e5c31aba27473cdc84cfff2896d0c097e984bef67b6a44c75a8181
+    when:
+      - event: pull_request
+      - event: push
+        branch: main
+      - event: tag
+        ref: refs/tags/v*
+    commands:
+      - mkdir -p .ci-go
+      - cp -a /usr/local/go/. .ci-go/
+
   # CI on pull requests + main pushes: the same gate the release runs (per-file
   # unit loop + typecheck + build), minus the publish scripts. Catches breakage
   # (e.g. a bash-ism in packaging/install.sh) before it reaches a release tag.
@@ -90,6 +103,7 @@ steps:
     commands:
       - apt-get update
       - apt-get install -y --no-install-recommends curl jq ca-certificates git python3 build-essential
+      - export PATH="$PWD/.ci-go/bin:$PATH"
       - bun install --frozen-lockfile
       - 'set -e; for f in $(find tests/unit -name "*.test.ts" | sort); do echo "==> $f"; bun test "$f" > /tmp/reoclo-test.log 2>&1 || { cat /tmp/reoclo-test.log; echo "FAILED: $f"; exit 1; }; done'
       - bun run typecheck
@@ -122,6 +136,7 @@ steps:
       # python3 + build-essential are required for node-pty's native build
       # (devDependency used only by the bash-completion e2e harness).
       - apt-get install -y --no-install-recommends curl jq ca-certificates git python3 build-essential
+      - export PATH="$PWD/.ci-go/bin:$PATH"
       - bun install --frozen-lockfile
       # Run each unit test file in its own bun process. Two observed cross-
       # file pollution sources on Linux that we can't reproduce on macOS:

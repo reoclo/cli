@@ -5,7 +5,16 @@
 // root-owned copy of the CLI binary: running the user-writable, Homebrew-managed
 // binary as root would let anything that can write to it become root.
 
-import { chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  chownSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { realRunner, shellWords, type CommandRunner } from "../tunnels/command-runner";
 import { assertValidSuffix, replaceBlock } from "../tunnels/hosts-block";
@@ -13,6 +22,7 @@ import { systemdQuote, xml } from "../tunnels/service";
 import { rewriteHostsFile } from "./hosts-file";
 import type { HostsdConfig } from "./main";
 import { HOSTSD_LABEL, HOSTSD_UNIT, type HostsdPaths } from "./paths";
+import { WIREGUARD_LICENSE } from "./wireguard-license";
 
 export const HOSTSD_LOG = "/var/log/reoclo-hostsd.log";
 
@@ -74,6 +84,7 @@ export interface InstallOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Resolves once the helper answers. Absent in a sandbox, where no service starts. */
   waitUntilUp?: () => Promise<void>;
+  wireguardBytes?: Uint8Array;
 }
 
 export class InstallError extends Error {
@@ -83,12 +94,16 @@ export class InstallError extends Error {
   }
 }
 
-export function buildConfig(o: Pick<InstallOptions, "uid" | "allowSuffixes" | "port443" | "relayPort">): HostsdConfig {
-  if (!Number.isInteger(o.uid) || o.uid < 0) throw new InstallError(`invalid --uid ${String(o.uid)}`);
+export function buildConfig(
+  o: Pick<InstallOptions, "uid" | "allowSuffixes" | "port443" | "relayPort">,
+): HostsdConfig {
+  if (!Number.isInteger(o.uid) || o.uid < 0)
+    throw new InstallError(`invalid --uid ${String(o.uid)}`);
   for (const s of o.allowSuffixes) assertValidSuffix(s);
-  if (o.port443 && o.relayPort === undefined) throw new InstallError("--port-443 needs --relay-port");
+  if (o.port443 && o.relayPort === undefined)
+    throw new InstallError("--port-443 needs --relay-port");
   return {
-    version: 1,
+    version: 2,
     uid: o.uid,
     allow_suffixes: [...new Set(o.allowSuffixes)].sort(),
     port_443: o.port443,
@@ -98,7 +113,8 @@ export function buildConfig(o: Pick<InstallOptions, "uid" | "allowSuffixes" | "p
 
 async function must(run: CommandRunner, cmd: string, args: string[]): Promise<void> {
   const r = await run(cmd, args);
-  if (r.code !== 0) throw new InstallError(`${shellWords(cmd, args)} failed: ${(r.stderr || r.stdout).trim()}`);
+  if (r.code !== 0)
+    throw new InstallError(`${shellWords(cmd, args)} failed: ${(r.stderr || r.stdout).trim()}`);
 }
 
 const BOOTSTRAP_ATTEMPTS = 8;
@@ -111,7 +127,10 @@ const UNLOAD_WAIT_MS = 250;
  * about 5 s. Wait (up to 30 s) until launchd no longer knows the service, so the bootstrap
  * after it does not race a service that is still loaded.
  */
-async function waitForUnload(run: CommandRunner, sleep: (ms: number) => Promise<void>): Promise<void> {
+async function waitForUnload(
+  run: CommandRunner,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
   for (let attempt = 0; attempt < UNLOAD_WAIT_ATTEMPTS; attempt++) {
     if ((await run("launchctl", ["print", `system/${HOSTSD_LABEL}`])).code !== 0) return;
     await sleep(UNLOAD_WAIT_MS);
@@ -119,7 +138,11 @@ async function waitForUnload(run: CommandRunner, sleep: (ms: number) => Promise<
 }
 
 /** `launchctl bootout` returns before launchd has finished, so a bootstrap straight after it can fail. */
-async function bootstrapLaunchd(run: CommandRunner, service: string, sleep: (ms: number) => Promise<void>): Promise<void> {
+async function bootstrapLaunchd(
+  run: CommandRunner,
+  service: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
   const args = ["bootstrap", "system", service];
   for (let attempt = 1; attempt < BOOTSTRAP_ATTEMPTS; attempt++) {
     if ((await run("launchctl", args)).code === 0) return;
@@ -161,7 +184,8 @@ function putFile(path: string, content: string, mode: number, root: boolean): vo
 }
 
 export async function installHostsd(o: InstallOptions): Promise<string[]> {
-  if (o.platform !== "darwin" && o.platform !== "linux") throw new InstallError(`the hosts helper is not supported on ${o.platform}`);
+  if (o.platform !== "darwin" && o.platform !== "linux")
+    throw new InstallError(`the hosts helper is not supported on ${o.platform}`);
   const run = o.run ?? realRunner;
   const root = o.chownRoot ?? false;
   const config = buildConfig(o);
@@ -173,6 +197,16 @@ export async function installHostsd(o: InstallOptions): Promise<string[]> {
   chmodSync(tmp, 0o755);
   if (root) chownSync(tmp, 0, 0);
   renameSync(tmp, paths.binary);
+  if (o.wireguardBytes) {
+    const wireguard = `${paths.binary}-wireguard-go`;
+    const staged = `${wireguard}.new`;
+    writeFileSync(staged, o.wireguardBytes, { mode: 0o755 });
+    chmodSync(staged, 0o755);
+    if (root) chownSync(staged, 0, 0);
+    renameSync(staged, wireguard);
+    putFile(`${wireguard}.LICENSE`, WIREGUARD_LICENSE, 0o644, root);
+    if (config.version === 2) config.mesh = { wireguard_go: wireguard };
+  }
   putFile(paths.config, JSON.stringify(config, null, 2) + "\n", 0o600, root);
 
   if (o.platform === "darwin") {
@@ -191,12 +225,18 @@ export async function installHostsd(o: InstallOptions): Promise<string[]> {
     `copied the CLI to ${paths.binary}`,
     `wrote ${paths.config}`,
     `registered ${paths.service}`,
-    config.allow_suffixes.length > 0 ? `allowed suffixes: ${config.allow_suffixes.join(", ")}` : "allowed suffixes: .localhost only",
-    config.port_443 ? `port 443 relays to ${String(config.relay_port)} while nothing else answers on 443` : "port 443 relay: off",
+    config.allow_suffixes.length > 0
+      ? `allowed suffixes: ${config.allow_suffixes.join(", ")}`
+      : "allowed suffixes: .localhost only",
+    config.port_443
+      ? `port 443 relays to ${String(config.relay_port)} while nothing else answers on 443`
+      : "port 443 relay: off",
   ];
 }
 
-export async function uninstallHostsd(o: Pick<InstallOptions, "platform" | "paths" | "run">): Promise<string[]> {
+export async function uninstallHostsd(
+  o: Pick<InstallOptions, "platform" | "paths" | "run">,
+): Promise<string[]> {
   const run = o.run ?? realRunner;
   const { paths } = o;
   const done: string[] = [];
@@ -205,7 +245,13 @@ export async function uninstallHostsd(o: Pick<InstallOptions, "platform" | "path
   } else if (o.platform === "linux") {
     await run("systemctl", ["disable", "--now", HOSTSD_UNIT]);
   }
-  for (const file of [paths.service, paths.binary, paths.config]) {
+  for (const file of [
+    paths.service,
+    paths.binary,
+    `${paths.binary}-wireguard-go`,
+    `${paths.binary}-wireguard-go.LICENSE`,
+    paths.config,
+  ]) {
     if (existsSync(file)) {
       rmSync(file, { force: true });
       done.push(`removed ${file}`);

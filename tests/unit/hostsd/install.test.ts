@@ -9,10 +9,17 @@ import {
   buildConfig,
   hostsdLaunchdPlist,
   hostsdSystemdUnit,
-  installHostsd, waitForHelper,
+  installHostsd,
+  waitForHelper,
   uninstallHostsd,
 } from "../../../src/hostsd/install";
-import { LINUX_PATHS, MAC_PATHS, sandboxPaths, sandboxDir, type HostsdPaths } from "../../../src/hostsd/paths";
+import {
+  LINUX_PATHS,
+  MAC_PATHS,
+  sandboxPaths,
+  sandboxDir,
+  type HostsdPaths,
+} from "../../../src/hostsd/paths";
 import type { CommandRunner } from "../../../src/tunnels/command-runner";
 import { renderBlock } from "../../../src/tunnels/hosts-block";
 
@@ -73,19 +80,31 @@ describe("service files", () => {
 
 describe("buildConfig", () => {
   it("records the uid, a sorted allowlist and the relay port only when the relay is on", () => {
-    expect(buildConfig({ uid: 501, allowSuffixes: ["internal", "corp.example.com", "internal"], port443: false })).toEqual({
-      version: 1,
+    expect(
+      buildConfig({
+        uid: 501,
+        allowSuffixes: ["internal", "corp.example.com", "internal"],
+        port443: false,
+      }),
+    ).toEqual({
+      version: 2,
       uid: 501,
       allow_suffixes: ["corp.example.com", "internal"],
       port_443: false,
     });
-    expect(buildConfig({ uid: 501, allowSuffixes: [], port443: true, relayPort: 8443 })).toMatchObject({ port_443: true, relay_port: 8443 });
+    expect(
+      buildConfig({ uid: 501, allowSuffixes: [], port443: true, relayPort: 8443 }),
+    ).toMatchObject({ port_443: true, relay_port: 8443 });
   });
 
   it("refuses a bad uid, a dangerous suffix and a relay with no port", () => {
     expect(() => buildConfig({ uid: -1, allowSuffixes: [], port443: false })).toThrow(InstallError);
-    expect(() => buildConfig({ uid: 501, allowSuffixes: ["com"], port443: false })).toThrow(/single label/);
-    expect(() => buildConfig({ uid: 501, allowSuffixes: [], port443: true })).toThrow(/--relay-port/);
+    expect(() => buildConfig({ uid: 501, allowSuffixes: ["com"], port443: false })).toThrow(
+      /single label/,
+    );
+    expect(() => buildConfig({ uid: 501, allowSuffixes: [], port443: true })).toThrow(
+      /--relay-port/,
+    );
   });
 });
 
@@ -102,7 +121,11 @@ describe("installHostsd", () => {
     });
     expect(readFileSync(paths.binary, "utf8")).toBe("#!/bin/sh\necho cli\n");
     expect(statSync(paths.binary).mode & 0o777).toBe(0o755);
-    expect(JSON.parse(readFileSync(paths.config, "utf8"))).toMatchObject({ uid: 501, allow_suffixes: ["internal"], port_443: false });
+    expect(JSON.parse(readFileSync(paths.config, "utf8"))).toMatchObject({
+      uid: 501,
+      allow_suffixes: ["internal"],
+      port_443: false,
+    });
     expect(statSync(paths.config).mode & 0o777).toBe(0o600);
     expect(readFileSync(paths.service, "utf8")).toContain(`<string>${paths.binary}</string>`);
     expect(calls).toEqual([
@@ -124,7 +147,10 @@ describe("installHostsd", () => {
       paths,
       run,
     });
-    expect(JSON.parse(readFileSync(paths.config, "utf8"))).toMatchObject({ port_443: true, relay_port: 8443 });
+    expect(JSON.parse(readFileSync(paths.config, "utf8"))).toMatchObject({
+      port_443: true,
+      relay_port: 8443,
+    });
     expect(readFileSync(paths.service, "utf8")).toContain("ExecStart=");
     expect(calls).toEqual([
       "systemctl daemon-reload",
@@ -140,7 +166,13 @@ describe("installHostsd", () => {
       return Promise.resolve(args[0] === "print" ? gone : ok);
     };
     await installHostsd({
-      uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run,
+      uid: 501,
+      allowSuffixes: [],
+      port443: false,
+      sourceBinary: join(dir, "cli"),
+      platform: "darwin",
+      paths,
+      run,
       waitUntilUp: () => {
         order.push("up");
         return Promise.resolve();
@@ -157,7 +189,16 @@ describe("installHostsd", () => {
       if (args[0] === "print") return Promise.resolve(++prints < 4 ? ok : gone);
       return Promise.resolve(ok);
     };
-    await installHostsd({ uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run: slow, sleep: () => Promise.resolve() });
+    await installHostsd({
+      uid: 501,
+      allowSuffixes: [],
+      port443: false,
+      sourceBinary: join(dir, "cli"),
+      platform: "darwin",
+      paths,
+      run: slow,
+      sleep: () => Promise.resolve(),
+    });
     expect(order).toEqual(["bootout", "print", "print", "print", "print", "bootstrap"]);
   });
 
@@ -165,56 +206,135 @@ describe("installHostsd", () => {
     let prints = 0;
     const stuck: CommandRunner = (_cmd, args) => {
       if (args[0] === "print") prints++;
-      return Promise.resolve(args[0] === "bootstrap" ? { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" } : ok);
+      return Promise.resolve(
+        args[0] === "bootstrap"
+          ? { code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" }
+          : ok,
+      );
     };
-    expect(messageOf(await rejectionOf(
-      installHostsd({ uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run: stuck, sleep: () => Promise.resolve() }),
-    ))).toMatch(/launchctl bootstrap system .* failed: Bootstrap failed: 5/);
+    expect(
+      messageOf(
+        await rejectionOf(
+          installHostsd({
+            uid: 501,
+            allowSuffixes: [],
+            port443: false,
+            sourceBinary: join(dir, "cli"),
+            platform: "darwin",
+            paths,
+            run: stuck,
+            sleep: () => Promise.resolve(),
+          }),
+        ),
+      ),
+    ).toMatch(/launchctl bootstrap system .* failed: Bootstrap failed: 5/);
     expect(prints).toBe(120);
   });
 
   it("waits through a helper that is still starting", async () => {
     let calls = 0;
-    await waitForHelper(() => (++calls < 4 ? Promise.reject(new Error("not listening")) : Promise.resolve()), () => Promise.resolve());
+    await waitForHelper(
+      () => (++calls < 4 ? Promise.reject(new Error("not listening")) : Promise.resolve()),
+      () => Promise.resolve(),
+    );
     expect(calls).toBe(4);
   });
 
   it("says so when the helper never answers", async () => {
-    expect(messageOf(await rejectionOf(
-      waitForHelper(() => Promise.reject(new Error("not listening")), () => Promise.resolve()),
-    ))).toMatch(/installed but did not answer: not listening/);
+    expect(
+      messageOf(
+        await rejectionOf(
+          waitForHelper(
+            () => Promise.reject(new Error("not listening")),
+            () => Promise.resolve(),
+          ),
+        ),
+      ),
+    ).toMatch(/installed but did not answer: not listening/);
   });
 
   it("retries a bootstrap that races the bootout before it", async () => {
     let attempts = 0;
     const racing: CommandRunner = (_cmd, args) => {
       if (args[0] === "bootstrap" && ++attempts < 3) {
-        return Promise.resolve({ code: 5, stdout: "", stderr: "Bootstrap failed: 5: Input/output error" });
+        return Promise.resolve({
+          code: 5,
+          stdout: "",
+          stderr: "Bootstrap failed: 5: Input/output error",
+        });
       }
       return Promise.resolve(args[0] === "print" ? gone : ok);
     };
-    await installHostsd({ uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run: racing, sleep: () => Promise.resolve() });
+    await installHostsd({
+      uid: 501,
+      allowSuffixes: [],
+      port443: false,
+      sourceBinary: join(dir, "cli"),
+      platform: "darwin",
+      paths,
+      run: racing,
+      sleep: () => Promise.resolve(),
+    });
     expect(attempts).toBe(3);
   });
 
   it("fails and says which command failed when the service manager refuses", async () => {
     const failing: CommandRunner = (cmd, args) =>
-      Promise.resolve(args[0] === "bootstrap" ? { code: 5, stdout: "", stderr: "no such service" } : args[0] === "print" ? gone : ok);
-    expect(messageOf(await rejectionOf(
-      installHostsd({ uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run: failing, sleep: () => Promise.resolve() }),
-    ))).toMatch(/launchctl bootstrap system .* failed: no such service/);
+      Promise.resolve(
+        args[0] === "bootstrap"
+          ? { code: 5, stdout: "", stderr: "no such service" }
+          : args[0] === "print"
+            ? gone
+            : ok,
+      );
+    expect(
+      messageOf(
+        await rejectionOf(
+          installHostsd({
+            uid: 501,
+            allowSuffixes: [],
+            port443: false,
+            sourceBinary: join(dir, "cli"),
+            platform: "darwin",
+            paths,
+            run: failing,
+            sleep: () => Promise.resolve(),
+          }),
+        ),
+      ),
+    ).toMatch(/launchctl bootstrap system .* failed: no such service/);
   });
 
   it("refuses unsupported platforms", async () => {
-    expect(messageOf(await rejectionOf(
-      installHostsd({ uid: 1, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "win32", paths, run }),
-    ))).toMatch(/not supported/);
+    expect(
+      messageOf(
+        await rejectionOf(
+          installHostsd({
+            uid: 1,
+            allowSuffixes: [],
+            port443: false,
+            sourceBinary: join(dir, "cli"),
+            platform: "win32",
+            paths,
+            run,
+          }),
+        ),
+      ),
+    ).toMatch(/not supported/);
   });
 });
 
 describe("uninstallHostsd", () => {
   it("unloads the service, removes its files and strips the managed block", async () => {
-    await installHostsd({ uid: 501, allowSuffixes: [], port443: false, sourceBinary: join(dir, "cli"), platform: "darwin", paths, run });
+    await installHostsd({
+      uid: 501,
+      allowSuffixes: [],
+      port443: false,
+      sourceBinary: join(dir, "cli"),
+      platform: "darwin",
+      paths,
+      run,
+    });
     calls = [];
     const lines = await uninstallHostsd({ platform: "darwin", paths, run });
     expect(calls).toEqual(["launchctl bootout system/com.reoclo.hostsd"]);
@@ -227,13 +347,27 @@ describe("uninstallHostsd", () => {
 
   it("says so when nothing was installed", async () => {
     writeFileSync(paths.hostsFile, "127.0.0.1 localhost\n");
-    expect(await uninstallHostsd({ platform: "linux", paths, run })).toEqual(["the hosts helper was not installed"]);
+    expect(await uninstallHostsd({ platform: "linux", paths, run })).toEqual([
+      "the hosts helper was not installed",
+    ]);
   });
 });
 
 describe("parseInstallArgs", () => {
   it("reads uid, suffixes and the relay", () => {
-    expect(parseInstallArgs(["--uid", "501", "--allow-suffix", "internal", "--allow-suffix", "corp.example.com", "--port-443", "--relay-port", "8443"])).toEqual({
+    expect(
+      parseInstallArgs([
+        "--uid",
+        "501",
+        "--allow-suffix",
+        "internal",
+        "--allow-suffix",
+        "corp.example.com",
+        "--port-443",
+        "--relay-port",
+        "8443",
+      ]),
+    ).toEqual({
       uid: 501,
       allowSuffixes: ["internal", "corp.example.com"],
       port443: true,

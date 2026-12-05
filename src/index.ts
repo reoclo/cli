@@ -33,6 +33,7 @@ import { registerDeploy } from "./commands/deploy";
 import { registerShell } from "./commands/shell";
 import { registerTunnel } from "./commands/tunnel";
 import { registerHosts } from "./commands/hosts";
+import { registerVpn } from "./commands/vpn";
 import { isHostsdInvocation, runHostsdEntry } from "./hostsd/entry";
 import { registerAlerts } from "./commands/alerts";
 import { registerFindings } from "./commands/findings";
@@ -139,6 +140,7 @@ if (import.meta.main) {
   registerShell(program);
   registerTunnel(program);
   registerHosts(program);
+  registerVpn(program);
   registerAlerts(program);
   registerFindings(program);
   registerChannels(program);
@@ -213,17 +215,18 @@ if (import.meta.main) {
     "version",
     "help",
     "completion",
-    "__complete",            // hidden completion engine — pure cache reads, never authenticates
+    "__complete", // hidden completion engine — pure cache reads, never authenticates
     "__refresh-completion", // hidden background refresh — must never block on auth
-    "__update-check",       // hidden release-version probe — no tenant auth, must never block
-    "profile",   // ls/use/rm operate on local config; no API needed
-    "keyring",   // status/migrate/export operate on local stores
-    "mcp",       // bootstrap happens inside the action with proper error handling
-    "init",      // bootstrap happens inside the action with proper error handling
-    "skills",    // local install/list against github.com/reoclo/skills; no reoclo auth needed
-    "upgrade",   // checks get.reoclo.com; no tenant auth needed
-    "daemon",    // `tunnel daemon …` manages a local process; it must run (launchd, systemd) with or without a login
-    "hosts",     // `hosts …` edits local hostnames through the tunnel daemon and the root helper; no login needed
+    "__update-check", // hidden release-version probe — no tenant auth, must never block
+    "profile", // ls/use/rm operate on local config; no API needed
+    "keyring", // status/migrate/export operate on local stores
+    "mcp", // bootstrap happens inside the action with proper error handling
+    "init", // bootstrap happens inside the action with proper error handling
+    "skills", // local install/list against github.com/reoclo/skills; no reoclo auth needed
+    "upgrade", // checks get.reoclo.com; no tenant auth needed
+    "daemon", // `tunnel daemon …` manages a local process; it must run (launchd, systemd) with or without a login
+    "hosts", // `hosts …` edits local hostnames through the tunnel daemon and the root helper; no login needed
+    "vpn", // The local daemon owns VPN authentication and enrolment.
   ]);
 
   // Leaf commands that only talk to the local tunnel daemon, which owns the
@@ -249,7 +252,12 @@ if (import.meta.main) {
     const parentName = actionCommand.parent?.name();
     if (parentName && LOCAL_ONLY_PATHS.has(`${parentName} ${leafName}`)) return true;
     // A local route has no server or organization, so adding one needs no login.
-    if (parentName === "tunnel" && leafName === "add" && actionCommand.opts<{ kind?: string }>().kind === "local") return true;
+    if (
+      parentName === "tunnel" &&
+      leafName === "add" &&
+      actionCommand.opts<{ kind?: string }>().kind === "local"
+    )
+      return true;
     const topLevel = parentName && parentName !== PROGRAM_NAME ? parentName : leafName;
     return PASSTHROUGH_COMMANDS.has(topLevel);
   }
