@@ -40,21 +40,39 @@ reoclo tunnel my-server -R 8080:3000
 
 `reoclo --help` lists every command, and `reoclo <command> --help` explains one.
 
+## Team VPN
+
+On macOS or Linux (arm64 or x64), connect this machine to your organization's WireGuard mesh:
+
+```bash
+reoclo hosts setup
+reoclo vpn up --org my-org --name workstation
+reoclo vpn status
+reoclo vpn down
+reoclo vpn down --forget
+```
+
+`hosts setup` installs the bundled wireguard-go binary with the root helper. Run it once again if your helper predates VPN support. `vpn up` uses the selected profile's organization unless `--org`, `REOCLO_ORG` or the project's `.reoclo` file selects another. Only one organization can be connected at a time. The commands start the tunnel daemon when needed. Windows is unsupported.
+
+The daemon enrols the device and keeps its private key under its state directory in `vpn/<org>.key`, with mode 0600. Only the public key reaches Reoclo. Peer configuration refreshes every 30 seconds and after a relay reconnect. Public servers use direct UDP; tunnels-only servers use the gateway relay. The helper installs individual /32 routes, leaving aggregate routes such as Tailscale's 100.64.0.0/10 untouched.
+
+`down` removes the local interface and keeps the enrolment for the next `up`. `down --forget` also revokes the device and removes its key. If revocation fails, the files stay so you can retry. VPN connections stay off after a daemon restart until you run `up` again. Use `-o json` for the daemon status body, including server handshake health.
+
 ## Documentation
 
-| Guide | What it covers |
-|-------|----------------|
-| [Install](docs/install.md) | Homebrew, the installer, npm and manual downloads, with macOS signing and self-update |
-| [Commands, output and profiles](docs/commands.md) | The command list, command aliases, output formats for scripts and named profiles |
-| [Apps and deploys](docs/apps-and-deploys.md) | Apps and secret projects, `reoclo up`, git submodules and cancelling a deployment |
-| [Secrets](docs/secrets.md) | Bitwarden and 1Password sync, and detaching or deleting synced secrets |
-| [Monitors and traffic](docs/monitoring.md) | Monitors and deploy health checks, and request traffic per app or domain |
-| [Build servers](docs/build-servers.md) | Build pools on your own servers or on ephemeral Hetzner builders, with their costs |
-| [Test servers](docs/test-servers.md) | Test pools and running your repository's tests, by hand or from CI |
-| [Tunnels](docs/tunnels.md) | Forward and reverse tunnels, and how they recover and are limited |
-| [DNS records](docs/dns.md) | Adding and removing records on connected Cloudflare zones |
-| [MCP for coding agents](docs/mcp.md) | Registering the Reoclo MCP server with Claude Code and Codex |
-| [Development](docs/development.md) | Building from source and running the tests, and how releases are signed |
+| Guide                                             | What it covers                                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| [Install](docs/install.md)                        | Homebrew, the installer, npm and manual downloads, with macOS signing and self-update |
+| [Commands, output and profiles](docs/commands.md) | The command list, command aliases, output formats for scripts and named profiles      |
+| [Apps and deploys](docs/apps-and-deploys.md)      | Apps and secret projects, `reoclo up`, git submodules and cancelling a deployment     |
+| [Secrets](docs/secrets.md)                        | Bitwarden and 1Password sync, and detaching or deleting synced secrets                |
+| [Monitors and traffic](docs/monitoring.md)        | Monitors and deploy health checks, and request traffic per app or domain              |
+| [Build servers](docs/build-servers.md)            | Build pools on your own servers or on ephemeral Hetzner builders, with their costs    |
+| [Test servers](docs/test-servers.md)              | Test pools and running your repository's tests, by hand or from CI                    |
+| [Tunnels](docs/tunnels.md)                        | Forward and reverse tunnels, and how they recover and are limited                     |
+| [DNS records](docs/dns.md)                        | Adding and removing records on connected Cloudflare zones                             |
+| [MCP for coding agents](docs/mcp.md)              | Registering the Reoclo MCP server with Claude Code and Codex                          |
+| [Development](docs/development.md)                | Building from source and running the tests, and how releases are signed               |
 
 The full command reference and guides are also at <https://docs.reoclo.com/cli>.
 

@@ -10,16 +10,42 @@ import type { AuthFlow } from "./auth-flow";
 import type { CaStatus } from "./ca";
 import { mergeSuffixList, type CaActions } from "./ca-actions";
 import type { Directory } from "./directory";
-import { callerOf, gateAdd, gateCa, gateEdit, gateRemove, gateShare, gateUnshare, gateUp, type Gate } from "./gating";
-import { ForegroundNotFound, listForeground, stopForeground, type ForegroundTunnel } from "./foreground";
+import {
+  callerOf,
+  gateAdd,
+  gateCa,
+  gateEdit,
+  gateRemove,
+  gateShare,
+  gateUnshare,
+  gateUp,
+  type Gate,
+} from "./gating";
+import {
+  ForegroundNotFound,
+  listForeground,
+  stopForeground,
+  type ForegroundTunnel,
+} from "./foreground";
 import { HostnameError } from "./hosts-block";
-import { DEFAULT_ADHOC_TTL_MINUTES, ManagerError, type HostsStatusView, type ManagerEvent, type TunnelManager } from "./manager";
+import {
+  DEFAULT_ADHOC_TTL_MINUTES,
+  ManagerError,
+  type HostsStatusView,
+  type ManagerEvent,
+  type TunnelManager,
+} from "./manager";
 import { TUNNEL_STATES } from "./states";
 import type { TailscaleStatusView } from "./tailscale";
+import type { VpnController } from "../vpn/controller";
+import { VpnError } from "../vpn/status";
+import { VpnTargetSchema } from "../vpn/store";
+import { z } from "zod";
 
 const STATUS_PROBE_WAIT_MS = 2_000;
 
 export interface ControlServerOptions {
+  vpn?: Pick<VpnController, "status" | "up" | "down" | "onChange">;
   socketPath: string;
   manager: TunnelManager;
   version: string;
@@ -86,7 +112,9 @@ async function readBody(req: Request): Promise<unknown> {
 }
 
 function objectOf(raw: unknown): Record<string, unknown> {
-  return raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
 }
 
 interface OpenRequest {
@@ -110,11 +138,14 @@ function parseOpenRequest(raw: unknown): OpenRequest {
   const server = text("server");
   const org = text("org");
   const target = text("target");
-  if (server === undefined) throw new ManagerError("invalid", "server is required (a name, slug or id)");
+  if (server === undefined)
+    throw new ManagerError("invalid", "server is required (a name, slug or id)");
   if (org === undefined) throw new ManagerError("invalid", "org is required");
-  if (target === undefined) throw new ManagerError("invalid", "target is required (HOST:PORT or a port)");
+  if (target === undefined)
+    throw new ManagerError("invalid", "target is required (HOST:PORT or a port)");
   const kind = b["kind"] ?? "tcp";
-  if (kind !== "tcp" && kind !== "udp") throw new ManagerError("invalid", "kind must be tcp or udp");
+  if (kind !== "tcp" && kind !== "udp")
+    throw new ManagerError("invalid", "kind must be tcp or udp");
   const ttl = b["ttl_minutes"] ?? DEFAULT_ADHOC_TTL_MINUTES;
   if (typeof ttl !== "number") throw new ManagerError("invalid", "ttl_minutes must be a number");
   const profile = text("profile");
@@ -133,16 +164,21 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
   const encoder = new TextEncoder();
   const closers = new Set<() => void>();
   const subscribers = new Set<(event: string, data: unknown) => void>();
-  const foreground = opts.foreground ?? { list: () => listForeground(), stop: (id: string) => stopForeground(id) };
+  const foreground = opts.foreground ?? {
+    list: () => listForeground(),
+    stop: (id: string) => stopForeground(id),
+  };
   let loginInFlight = false;
 
   const publish = (event: string, data: unknown): void => {
     for (const fn of [...subscribers]) fn(event, data);
   };
+  const unsubscribeVpn = opts.vpn?.onChange((status) => publish("vpn", status));
 
   const approvals = new ApprovalStore({
     ...opts.approvals,
-    onChange: (approval: ApprovalView) => publish("approval", { approvals: approvals.list(), approval }),
+    onChange: (approval: ApprovalView) =>
+      publish("approval", { approvals: approvals.list(), approval }),
   });
 
   mkdirSync(dirname(opts.socketPath), { recursive: true, mode: 0o700 });
@@ -159,7 +195,12 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
 
   // The CLI and the app read status to tell a live daemon from a dead one, so a slow probe must not hold it up.
   const probeWaitMs = opts.statusProbeWaitMs ?? STATUS_PROBE_WAIT_MS;
-  const lastProbe: { ca?: CaStatus; hosts?: HostsStatusView; signedIn?: boolean; tailscale?: TailscaleStatusView } = {};
+  const lastProbe: {
+    ca?: CaStatus;
+    hosts?: HostsStatusView;
+    signedIn?: boolean;
+    tailscale?: TailscaleStatusView;
+  } = {};
   const probe = async <K extends keyof typeof lastProbe>(
     key: K,
     run: Promise<NonNullable<(typeof lastProbe)[K]>> | undefined,
@@ -194,7 +235,11 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       state_dir: opts.stateDir,
       socket: opts.socketPath,
       ...(signedIn === undefined ? {} : { signed_in: signedIn }),
-      tunnels: { total: tunnels.length, enabled: tunnels.filter((t) => t.enabled).length, by_state: byState },
+      tunnels: {
+        total: tunnels.length,
+        enabled: tunnels.filter((t) => t.enabled).length,
+        by_state: byState,
+      },
       https: manager.httpsStatus(),
       ...(ca ? { ca } : {}),
       ...(hosts ? { hosts } : {}),
@@ -208,7 +253,9 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       start(controller) {
         const send = (event: string, data: unknown): void => {
           try {
-            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            controller.enqueue(
+              encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+            );
           } catch {
             cleanup();
           }
@@ -230,7 +277,8 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
             next = JSON.stringify(tunnels);
           } catch (err) {
             next = `error: ${err instanceof Error ? err.message : String(err)}`;
-            if (next !== lastForeground) send("log", { line: `could not read terminal tunnels: ${next}` });
+            if (next !== lastForeground)
+              send("log", { line: `could not read terminal tunnels: ${next}` });
             lastForeground = next;
             return;
           }
@@ -242,8 +290,11 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
         const timer = setInterval(() => {
           pushForeground();
           const snapshot = manager.trafficSnapshot();
-          snapshot.push(...terminalTraffic.flatMap((tunnel) => tunnel.traffic
-            ? [{ name: `terminal:${tunnel.id}`, traffic: tunnel.traffic }] : []));
+          snapshot.push(
+            ...terminalTraffic.flatMap((tunnel) =>
+              tunnel.traffic ? [{ name: `terminal:${tunnel.id}`, traffic: tunnel.traffic }] : [],
+            ),
+          );
           if (snapshot.length > 0) send("traffic", { tunnels: snapshot });
         }, opts.trafficIntervalMs ?? 1000);
         const heartbeat = setInterval(() => {
@@ -282,13 +333,18 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
 
   const startLogin = (profile: string | undefined): Response => {
     const flow = opts.auth ?? unavailable("sign-in");
-    if (loginInFlight) throw new ManagerError("conflict", "a sign-in is already waiting for approval");
+    if (loginInFlight)
+      throw new ManagerError("conflict", "a sign-in is already waiting for approval");
     loginInFlight = true;
     flow
       .login({ profile }, (pending) => publish("auth", pending))
       .then(
         (done) => publish("auth", done),
-        (err: unknown) => publish("auth", { status: "failed", message: err instanceof Error ? err.message : String(err) }),
+        (err: unknown) =>
+          publish("auth", {
+            status: "failed",
+            message: err instanceof Error ? err.message : String(err),
+          }),
       )
       .finally(() => {
         loginInFlight = false;
@@ -303,7 +359,9 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       manager.reloadCa();
       return { ok: true, lines, ca: await manager.caStatus() };
     }
-    const requested = Array.isArray(domains) ? domains.filter((d): d is string => typeof d === "string") : [];
+    const requested = Array.isArray(domains)
+      ? domains.filter((d): d is string => typeof d === "string")
+      : [];
     const current = manager.settings().ca_suffixes;
     let suffixes: string[];
     try {
@@ -313,7 +371,8 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       throw err;
     }
     const { lines } = await actions.trust(suffixes);
-    if (JSON.stringify(suffixes) !== JSON.stringify(current)) await manager.updateSettings({ ca_suffixes: suffixes });
+    if (JSON.stringify(suffixes) !== JSON.stringify(current))
+      await manager.updateSettings({ ca_suffixes: suffixes });
     manager.reloadCa();
     return { ok: true, lines, ca: await manager.caStatus() };
   };
@@ -325,19 +384,54 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
     const caller = callerOf(req.headers);
     const fromAgent = caller.client === "mcp";
     const forbidAgent = (what: string): void => {
-      if (fromAgent) throw new ManagerError("forbidden", `${what} is not available to agents; ask the person to do it`);
+      if (fromAgent)
+        throw new ManagerError(
+          "forbidden",
+          `${what} is not available to agents; ask the person to do it`,
+        );
     };
     /** Run the action now, or queue it for approval when an agent asks for something gated. */
-    const run = async (gate: Gate | undefined, action: () => Promise<unknown>, okStatus = 200): Promise<Response> => {
+    const run = async (
+      gate: Gate | undefined,
+      action: () => Promise<unknown>,
+      okStatus = 200,
+    ): Promise<Response> => {
       if (gate && fromAgent && manager.settings().agent_approvals === "required") {
-        return json(approvals.create({ agent: caller.agent ?? "an unnamed agent", ...gate, run: action }), 202);
+        return json(
+          approvals.create({ agent: caller.agent ?? "an unnamed agent", ...gate, run: action }),
+          202,
+        );
       }
       return json(await action(), okStatus);
     };
     const directory = (): Directory => opts.directory ?? unavailable("the server directory");
 
-    if (path === "/v1/ping" && method === "GET") return json({ pid: process.pid, version: opts.version });
+    if (path === "/v1/ping" && method === "GET")
+      return json({ pid: process.pid, version: opts.version });
     if (path === "/v1/status" && method === "GET") return json(await status());
+    if (path === "/v1/vpn" || path === "/v1/vpn/up" || path === "/v1/vpn/down") {
+      forbidAgent("managing the VPN");
+      const vpn = opts.vpn ?? unavailable("the VPN");
+      if (path === "/v1/vpn" && method === "GET") return json(await vpn.status());
+      if (path === "/v1/vpn/up" && method === "POST") {
+        const parsed = VpnTargetSchema.omit({ profile: true }).safeParse(await readBody(req));
+        if (!parsed.success)
+          throw new ManagerError(
+            "invalid",
+            "expected {org, name?} with an organization slug and an optional device name",
+          );
+        const profile = req.headers.get("x-reoclo-profile");
+        return json(await vpn.up({ ...parsed.data, ...(profile ? { profile } : {}) }));
+      }
+      if (path === "/v1/vpn/down" && method === "POST") {
+        const parsed = z
+          .object({ forget: z.boolean().optional() })
+          .strict()
+          .safeParse(await readBody(req));
+        if (!parsed.success) throw new ManagerError("invalid", "expected {forget?: boolean}");
+        return json(await vpn.down(parsed.data.forget ?? false));
+      }
+    }
     if (path === "/v1/settings") {
       if (method === "GET") return json(manager.settings());
       if (method === "PATCH") {
@@ -407,9 +501,18 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
     }
     if (path === "/v1/tunnels/open" && method === "POST") {
       const request = parseOpenRequest(await readBody(req));
-      const resolved = await directory().resolve({ org: request.org, server: request.server, profile: request.profile });
+      const resolved = await directory().resolve({
+        org: request.org,
+        server: request.server,
+        profile: request.profile,
+      });
       return json(
-        await manager.openAdHoc({ ...resolved, target: request.target, kind: request.kind, ttl_minutes: request.ttl_minutes }),
+        await manager.openAdHoc({
+          ...resolved,
+          target: request.target,
+          kind: request.kind,
+          ttl_minutes: request.ttl_minutes,
+        }),
         201,
       );
     }
@@ -426,7 +529,9 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       const action = m[2];
       if (action === "up" && method === "POST") {
         const body = objectOf(await readBody(req));
-        return run(gateUp(manager.get(name)), () => manager.up(name, { verify: body["verify"] === true }));
+        return run(gateUp(manager.get(name)), () =>
+          manager.up(name, { verify: body["verify"] === true }),
+        );
       }
       if (action === "down" && method === "POST") return json(await manager.down(name));
       if (action === "share" && method === "POST") {
@@ -464,11 +569,18 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       const client = caller.agent ? `${caller.client} (${caller.agent})` : caller.client;
       try {
         const res = await route(req);
-        if (req.method !== "GET") opts.log(`${req.method} ${new URL(req.url).pathname} from ${client} -> ${res.status}`);
+        if (req.method !== "GET")
+          opts.log(`${req.method} ${new URL(req.url).pathname} from ${client} -> ${res.status}`);
         return res;
       } catch (err) {
+        if (err instanceof VpnError) {
+          const status = err.code === "not_signed_in" ? 401 : err.code === "api_error" ? 502 : 409;
+          return fail(status, err.code, err.message);
+        }
         if (err instanceof ManagerError) {
-          opts.log(`${req.method} ${new URL(req.url).pathname} from ${client} -> ${STATUS_FOR[err.code]} ${err.message}`);
+          opts.log(
+            `${req.method} ${new URL(req.url).pathname} from ${client} -> ${STATUS_FOR[err.code]} ${err.message}`,
+          );
           return fail(STATUS_FOR[err.code], err.code, err.message, err.state);
         }
         const message = err instanceof Error ? err.message : String(err);
@@ -484,6 +596,7 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
   return {
     approvals,
     async stop() {
+      unsubscribeVpn?.();
       for (const close of [...closers]) close();
       approvals.stop();
       await server.stop();

@@ -11,6 +11,7 @@ import { HostsClient } from "../tunnels/hosts-client";
 import { installHostsd, uninstallHostsd, InstallError, waitForHelper } from "./install";
 import { startHostsd } from "./main";
 import { hostsdPaths, isRoot, sandboxDir } from "./paths";
+import { wireguardAsset } from "./wireguard-bundle";
 
 export const HOSTSD_VERBS = ["__hostsd", "__hostsd-install", "__hostsd-uninstall"] as const;
 
@@ -66,7 +67,12 @@ export async function runHostsdEntry(argv: readonly string[]): Promise<never> {
         version: pkg.version,
         log: say,
         // Only a sandboxed (non-root) run reads the environment, and only for the relay port and DNS flush.
-        ...(sandboxed ? { flushDns: () => Promise.resolve(), ...(listenPort > 0 ? { relayListenPort: listenPort } : {}) } : {}),
+        ...(sandboxed
+          ? {
+              flushDns: () => Promise.resolve(),
+              ...(listenPort > 0 ? { relayListenPort: listenPort } : {}),
+            }
+          : {}),
       });
       await new Promise<void>((resolve) => {
         process.once("SIGINT", resolve);
@@ -87,9 +93,12 @@ export async function runHostsdEntry(argv: readonly string[]): Promise<never> {
         platform: process.platform,
         paths,
         chownRoot: !sandboxed,
+        wireguardBytes: await wireguardAsset(),
         ...(sandboxed
           ? { run: () => Promise.resolve({ code: 0, stdout: "", stderr: "" }) }
-          : { waitUntilUp: () => waitForHelper(() => new HostsClient(paths.socket, 1000).status()) }),
+          : {
+              waitUntilUp: () => waitForHelper(() => new HostsClient(paths.socket, 1000).status()),
+            }),
       });
       for (const l of lines) process.stdout.write(`${l}\n`);
       process.exit(0);

@@ -16,12 +16,23 @@ import { localCaActions, type CaActions } from "./ca-actions";
 import { daemonResponding } from "./control-client";
 import { startControlServer, type ControlServerOptions } from "./control-server";
 import { ApiDirectory, type Directory } from "./directory";
-import { HostsClient, hostsHelperAllowed, type HostsSink } from "./hosts-client";
+import { HostsClient, HostsError, hostsHelperAllowed, type HostsSink } from "./hosts-client";
+import { VpnController } from "../vpn/controller";
+import { vpnApi } from "../vpn/api";
 import { lockOwner, pidAlive, processKind, stopProcess, type ProcessKind } from "./instance";
 import { TunnelManager, type PoolKey } from "./manager";
 import type { ShareSpawner } from "./shares";
 import type { Tailscale } from "./tailscale";
-import { caCertFile, logFile, pidFile, runDir, sharesFile, socketPath, stateDir, tunnelsFile } from "./paths";
+import {
+  caCertFile,
+  logFile,
+  pidFile,
+  runDir,
+  sharesFile,
+  socketPath,
+  stateDir,
+  tunnelsFile,
+} from "./paths";
 import { checkTrust, defaultTrustEnv } from "./trust";
 import { ServerPool, type PoolLike, type SessionFactory, type Timers } from "./pool";
 import { daemonExecutable } from "./service";
@@ -35,6 +46,7 @@ export class AlreadyRunningError extends Error {
 }
 
 export interface DaemonOptions {
+  vpn?: VpnController;
   /** Where gateway WebSockets connect. Defaults to $REOCLO_DIRECT_URL, then the URL derived from the profile. */
   directUrl?: string;
   /** Replace how pools are built (tests). */
@@ -67,6 +79,7 @@ export interface DaemonOptions {
 }
 
 export interface DaemonHandle {
+  vpn: VpnController;
   manager: TunnelManager;
   socketPath: string;
   /** Resolves when something asks the daemon to shut down. */
@@ -115,7 +128,11 @@ export interface LockOptions {
  * belongs to another program, loses it. A daemon keeps it while it answers on the socket; one that
  * stays silent is stopped first, so a second daemon never runs beside it holding the same ports.
  */
-export async function takePidLock(path: string, socket: string, o: LockOptions = {}): Promise<void> {
+export async function takePidLock(
+  path: string,
+  socket: string,
+  o: LockOptions = {},
+): Promise<void> {
   const alive = o.alive ?? pidAlive;
   const responding = o.responding ?? ((s: string) => daemonResponding(s, 1_000));
   const waitMs = o.answerWaitMs ?? OWNER_ANSWER_MS;
@@ -139,9 +156,13 @@ export async function takePidLock(path: string, socket: string, o: LockOptions =
         } while (Date.now() < deadline && alive(owner));
         // A holder whose command line cannot be read is never stopped; the lock passes as it always has.
         if (kind === "daemon" && alive(owner)) {
-          o.log?.(`tunnel daemon pid ${owner} has not answered for ${Math.round(waitMs / 1000)}s; stopping it`);
+          o.log?.(
+            `tunnel daemon pid ${owner} has not answered for ${Math.round(waitMs / 1000)}s; stopping it`,
+          );
           if (!(await (o.stop ?? stopProcess)(owner))) {
-            throw new Error(`could not stop tunnel daemon pid ${owner}, which holds ${path} and does not answer`);
+            throw new Error(
+              `could not stop tunnel daemon pid ${owner}, which holds ${path} and does not answer`,
+            );
           }
         }
       }
@@ -157,7 +178,8 @@ function releasePidLock(path: string): void {
 }
 
 export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandle> {
-  const log = opts.log ?? ((line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
+  const log =
+    opts.log ?? ((line: string) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
   const socket = socketPath();
   mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   mkdirSync(runDir(), { recursive: true, mode: 0o700 });
@@ -183,7 +205,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
     const owner = lockOwner(pidFile());
     if (!replaced && owner !== undefined && owner !== process.pid) {
       replaced = true;
-      log(`tunnel daemon pid ${owner} holds ${pidFile()} now; shutting down to free this daemon's ports`);
+      log(
+        `tunnel daemon pid ${owner} holds ${pidFile()} now; shutting down to free this daemon's ports`,
+      );
       requestShutdown();
     }
   }, checkMs);
@@ -191,6 +215,28 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
 
   try {
     const directory = opts.directory ?? new ApiDirectory();
+    const noHelper = (): Promise<never> =>
+      Promise.reject(
+        new HostsError(
+          "not_installed",
+          "the hosts helper only serves the default config directory",
+        ),
+      );
+    const vpn =
+      opts.vpn ??
+      new VpnController({
+        stateDir: stateDir(),
+        helper: hostsHelperAllowed()
+          ? new HostsClient(undefined, 20_000)
+          : {
+              status: noHelper,
+              meshStatus: noHelper,
+              meshUp: noHelper,
+              meshDown: noHelper,
+            },
+        api: (target) => vpnApi(target, opts.directUrl),
+        timers: opts.timers,
+      });
     const manager = new TunnelManager({
       configPath: tunnelsFile(),
       sharesFile: sharesFile(),
@@ -201,7 +247,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       certs:
         opts.certs ??
         new LeafIssuer({
-          checkTrusted: (ca) => checkTrust(defaultTrustEnv(), { certPath: caCertFile(), certPem: ca.certPem }),
+          checkTrusted: (ca) =>
+            checkTrust(defaultTrustEnv(), { certPath: caCertFile(), certPem: ca.certPem }),
         }),
       hosts: opts.hosts ?? (hostsHelperAllowed() ? new HostsClient() : undefined),
       connectTimeoutMs: opts.connectTimeoutMs,
@@ -209,9 +256,13 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
       createPool:
         opts.createPool ??
         ((key, idleTimeoutMs) =>
-          new ServerPool({ createSession: gatewaySessionFactory(key, opts.directUrl), idleTimeoutMs })),
+          new ServerPool({
+            createSession: gatewaySessionFactory(key, opts.directUrl),
+            idleTimeoutMs,
+          })),
     });
     const server = startControlServer({
+      vpn,
       socketPath: socket,
       manager,
       version,
@@ -231,16 +282,24 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<DaemonHandl
 
     let stopped: Promise<void> | undefined;
     return {
+      vpn,
       manager,
       socketPath: socket,
       shutdownRequested,
       stop() {
         stopped ??= (async () => {
           clearInterval(watch);
-          await manager.stop();
-          await server.stop();
-          releasePidLock(pidFile());
-          log("tunnel daemon stopped");
+          try {
+            await vpn.stop();
+          } finally {
+            try {
+              await manager.stop();
+            } finally {
+              await server.stop();
+              releasePidLock(pidFile());
+              log("tunnel daemon stopped");
+            }
+          }
         })();
         return stopped;
       },

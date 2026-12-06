@@ -14,6 +14,7 @@ import type { HostEntryView, HostsStatusView, SettingsView, TunnelView } from ".
 import { logFile, runDir, socketPath, stateDir } from "./paths";
 import type { ForegroundTunnel } from "./foreground";
 import type { TailscaleStatusView } from "./tailscale";
+import type { VpnStatus } from "../vpn/status";
 
 export class DaemonError extends Error {
   constructor(
@@ -49,6 +50,7 @@ export interface HostsListing {
 }
 
 export interface ClientIdentity {
+  profile?: string;
   /** `cli` (default), `app` or `mcp`. The daemon applies agent approvals to `mcp`. */
   client?: string;
   /** The MCP client's name from its initialize handshake. */
@@ -72,6 +74,7 @@ export class ControlClient {
     const agent = this.identity.agent?.replace(/[^\x20-\x7e]/g, "?").slice(0, 100);
     return {
       "x-reoclo-client": this.identity.client ?? "cli",
+      ...(this.identity.profile ? { "x-reoclo-profile": this.identity.profile } : {}),
       ...(agent ? { "x-reoclo-agent": agent } : {}),
       ...(withBody ? { "content-type": "application/json" } : {}),
     };
@@ -110,14 +113,30 @@ export class ControlClient {
       parsed = undefined;
     }
     if (!res.ok) {
-      const e = (parsed as { error?: { code?: string; message?: string; state?: string } } | undefined)?.error;
-      throw new DaemonError(e?.code ?? "error", e?.message ?? `the daemon answered ${res.status}`, res.status, e?.state);
+      const e = (
+        parsed as { error?: { code?: string; message?: string; state?: string } } | undefined
+      )?.error;
+      throw new DaemonError(
+        e?.code ?? "error",
+        e?.message ?? `the daemon answered ${res.status}`,
+        res.status,
+        e?.state,
+      );
     }
     return { status: res.status, body: parsed as T };
   }
 
   status(): Promise<DaemonStatus> {
     return this.request("GET", "/v1/status");
+  }
+  vpnStatus(): Promise<VpnStatus> {
+    return this.request("GET", "/v1/vpn");
+  }
+  vpnUp(body: { org: string; name?: string }): Promise<VpnStatus> {
+    return this.request("POST", "/v1/vpn/up", body, 120_000);
+  }
+  vpnDown(forget = false): Promise<VpnStatus> {
+    return this.request("POST", "/v1/vpn/down", { forget }, 120_000);
   }
   async tunnels(): Promise<TunnelView[]> {
     return (await this.request<{ tunnels: TunnelView[] }>("GET", "/v1/tunnels")).tunnels;
@@ -150,20 +169,35 @@ export class ControlClient {
     return this.request("POST", `/v1/tunnels/${encodeURIComponent(name)}/share`, body, 60_000);
   }
   unshare(name: string): Promise<TunnelView> {
-    return this.request("DELETE", `/v1/tunnels/${encodeURIComponent(name)}/share`, undefined, 60_000);
+    return this.request(
+      "DELETE",
+      `/v1/tunnels/${encodeURIComponent(name)}/share`,
+      undefined,
+      60_000,
+    );
   }
   /** Open ad-hoc tunnels wait for the session, so the request may take up to the daemon's 30 s connect wait. */
   openAdHoc(body: Record<string, unknown>): Promise<TunnelView> {
     return this.request("POST", "/v1/tunnels/open", body, 45_000);
   }
   async approvals(all = false): Promise<ApprovalView[]> {
-    return (await this.request<{ approvals: ApprovalView[] }>("GET", `/v1/approvals${all ? "?all=true" : ""}`)).approvals;
+    return (
+      await this.request<{ approvals: ApprovalView[] }>(
+        "GET",
+        `/v1/approvals${all ? "?all=true" : ""}`,
+      )
+    ).approvals;
   }
   approval(id: string): Promise<ApprovalView> {
     return this.request("GET", `/v1/approvals/${encodeURIComponent(id)}`);
   }
   approve(id: string): Promise<ApprovalView> {
-    return this.request("POST", `/v1/approvals/${encodeURIComponent(id)}/approve`, undefined, 60_000);
+    return this.request(
+      "POST",
+      `/v1/approvals/${encodeURIComponent(id)}/approve`,
+      undefined,
+      60_000,
+    );
   }
   deny(id: string): Promise<ApprovalView> {
     return this.request("POST", `/v1/approvals/${encodeURIComponent(id)}/deny`);
@@ -172,7 +206,12 @@ export class ControlClient {
     return (await this.request<{ orgs: OrgView[] }>("GET", "/v1/orgs")).orgs;
   }
   async servers(org: string): Promise<ServerView[]> {
-    return (await this.request<{ servers: ServerView[] }>("GET", `/v1/orgs/${encodeURIComponent(org)}/servers`)).servers;
+    return (
+      await this.request<{ servers: ServerView[] }>(
+        "GET",
+        `/v1/orgs/${encodeURIComponent(org)}/servers`,
+      )
+    ).servers;
   }
   async ports(org: string, server: string): Promise<PortView[]> {
     const path = `/v1/orgs/${encodeURIComponent(org)}/servers/${encodeURIComponent(server)}/ports`;
@@ -190,8 +229,13 @@ export class ControlClient {
     if (signal.aborted) inner.abort();
     signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const res = await fetch("http://localhost/v1/events", { unix: this.socket, headers: this.headers(false), signal: inner.signal });
-      if (!res.ok || !res.body) throw new DaemonError("error", `the event stream answered ${res.status}`, res.status);
+      const res = await fetch("http://localhost/v1/events", {
+        unix: this.socket,
+        headers: this.headers(false),
+        signal: inner.signal,
+      });
+      if (!res.ok || !res.body)
+        throw new DaemonError("error", `the event stream answered ${res.status}`, res.status);
       const current = await this.approval(id);
       if (current.status !== "pending") return current;
       const reader = res.body.getReader();
@@ -242,9 +286,15 @@ export class ControlClient {
 }
 
 /** True when a daemon answers on the socket. Any answer counts: a daemon older than /v1/ping says 404. */
-export async function daemonResponding(socket: string = socketPath(), timeoutMs = 2_000): Promise<boolean> {
+export async function daemonResponding(
+  socket: string = socketPath(),
+  timeoutMs = 2_000,
+): Promise<boolean> {
   try {
-    const res = await fetch("http://localhost/v1/ping", { unix: socket, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch("http://localhost/v1/ping", {
+      unix: socket,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     await res.arrayBuffer();
     return true;
   } catch {
@@ -279,7 +329,12 @@ export function spawnDaemon(): SpawnResult & { exited: Promise<number | null> } 
   const fd = openSync(logFile(), "a", 0o600);
   const { cmd, args } = daemonCommand();
   // Not the caller's directory: a long-lived caller (`reoclo mcp`) may sit in one that was deleted, and Bun will not start there.
-  const child = spawn(cmd, args, { detached: true, cwd: homedir(), stdio: ["ignore", fd, fd], env: process.env });
+  const child = spawn(cmd, args, {
+    detached: true,
+    cwd: homedir(),
+    stdio: ["ignore", fd, fd],
+    env: process.env,
+  });
   closeSync(fd);
   const exited = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
   child.unref();
@@ -304,18 +359,30 @@ export async function waitForDaemon(
     if (await daemonResponding(socket, 1_000)) return;
     // A second daemon exits 0 because one is already running; keep polling for that one.
     if (gone !== undefined && gone !== 0) {
-      throw new DaemonError("start_failed", `the tunnel daemon exited with code ${gone}; see ${logFile()}`);
+      throw new DaemonError(
+        "start_failed",
+        `the tunnel daemon exited with code ${gone}; see ${logFile()}`,
+      );
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new DaemonError("start_timeout", `the tunnel daemon did not start within ${Math.round(deadlineMs / 1000)}s; see ${logFile()}`);
+  throw new DaemonError(
+    "start_timeout",
+    `the tunnel daemon did not start within ${Math.round(deadlineMs / 1000)}s; see ${logFile()}`,
+  );
 }
 
 /** A client for the running daemon, starting it first when nothing answers. */
-export async function connectToDaemon(opts: { autoStart?: boolean; identity?: ClientIdentity } = {}): Promise<ControlClient> {
+export async function connectToDaemon(
+  opts: { autoStart?: boolean; identity?: ClientIdentity } = {},
+): Promise<ControlClient> {
   const socket = socketPath();
   if (!(await daemonResponding(socket))) {
-    if (opts.autoStart === false) throw new DaemonError("not_running", "the tunnel daemon is not running; start it with: reoclo tunnel daemon start");
+    if (opts.autoStart === false)
+      throw new DaemonError(
+        "not_running",
+        "the tunnel daemon is not running; start it with: reoclo tunnel daemon start",
+      );
     const { exited } = spawnDaemon();
     await waitForDaemon(exited, socket);
   }

@@ -7,6 +7,7 @@ import { usingDefaultConfigDir } from "../config/paths";
 import net from "node:net";
 import { hostsdSocketPath } from "../hostsd/paths";
 import type { HelperStatus } from "../hostsd/main";
+import type { MeshSink, MeshStatus, MeshUp } from "../hostsd/mesh-protocol";
 
 export type { HelperStatus };
 
@@ -35,13 +36,13 @@ export interface HostsSink {
   set(entries: readonly string[]): Promise<HelperStatus>;
 }
 
-export class HostsClient implements HostsSink {
+export class HostsClient implements HostsSink, MeshSink {
   constructor(
     private readonly socket: string = hostsdSocketPath(),
     private readonly timeoutMs = 5000,
   ) {}
 
-  private request(body: Record<string, unknown>): Promise<HelperStatus> {
+  private request<T>(body: Record<string, unknown>): Promise<T> {
     return new Promise((resolve, reject) => {
       const conn = net.connect(this.socket);
       let buffered = "";
@@ -50,7 +51,9 @@ export class HostsClient implements HostsSink {
         fn();
       };
       conn.setEncoding("utf8");
-      conn.setTimeout(this.timeoutMs, () => finish(() => reject(new HostsError("io", "the hosts helper did not answer in time"))));
+      conn.setTimeout(this.timeoutMs, () =>
+        finish(() => reject(new HostsError("io", "the hosts helper did not answer in time"))),
+      );
       conn.once("connect", () => conn.write(JSON.stringify(body) + "\n"));
       conn.on("data", (chunk: string) => {
         buffered += chunk;
@@ -63,14 +66,22 @@ export class HostsClient implements HostsSink {
           finish(() => reject(new HostsError("io", "the hosts helper sent an unreadable reply")));
           return;
         }
-        if (reply.ok) finish(() => resolve(reply as HelperStatus));
-        else finish(() => reject(new HostsError("refused", reply.error ?? "the hosts helper refused the request")));
+        if (reply.ok) finish(() => resolve(reply as T));
+        else
+          finish(() =>
+            reject(
+              new HostsError("refused", reply.error ?? "the hosts helper refused the request"),
+            ),
+          );
       });
       conn.once("error", (err: NodeJS.ErrnoException) => {
         const missing = err.code === "ENOENT" || err.code === "ECONNREFUSED";
         reject(
           missing
-            ? new HostsError("not_installed", "the hosts helper is not installed; run: reoclo hosts setup")
+            ? new HostsError(
+                "not_installed",
+                "the hosts helper is not installed; run: reoclo hosts setup",
+              )
             : new HostsError("io", `could not reach the hosts helper: ${err.message}`),
         );
       });
@@ -83,5 +94,14 @@ export class HostsClient implements HostsSink {
 
   set(entries: readonly string[]): Promise<HelperStatus> {
     return this.request({ op: "set", entries });
+  }
+  meshUp(config: Omit<MeshUp, "op">): Promise<MeshStatus> {
+    return this.request({ ...config, op: "mesh_up" });
+  }
+  meshDown(): Promise<MeshStatus> {
+    return this.request({ op: "mesh_down" });
+  }
+  meshStatus(): Promise<MeshStatus> {
+    return this.request({ op: "mesh_status" });
   }
 }

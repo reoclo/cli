@@ -2,3 +2,8 @@ Reoclo CLI
 Copyright 2026 Boxmarshall Ltd
 
 This product includes software developed by Boxmarshall Ltd for Reoclo (https://reoclo.com).
+
+The macOS and Linux executables include wireguard-go 0.0.20250522.
+Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
+wireguard-go is distributed under the MIT license. Its license notice is
+embedded in the CLI and installed beside the root helper's wireguard-go binary.

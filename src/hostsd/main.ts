@@ -17,18 +17,30 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { MAX_ENTRIES, readBlock, replaceBlock, validateHelperEntry } from "../tunnels/hosts-block";
 import { readHostsFile, rewriteHostsFile } from "./hosts-file";
+import { MeshInterface } from "./mesh";
+import { MeshRequestSchema } from "./mesh-protocol";
 
-export const HostsdConfigSchema = z
-  .object({
-    version: z.literal(1),
-    /** The user who installed the helper; the only user who can reach the socket. */
-    uid: z.number().int().min(0),
-    allow_suffixes: z.array(z.string()).default([]),
-    port_443: z.boolean().default(false),
-    /** The daemon's https_port, recorded at setup. The relay forwards only here. */
-    relay_port: z.number().int().min(1).max(65535).optional(),
-  })
-  .strict();
+const configFields = {
+  /** The user who installed the helper; the only user who can reach the socket. */
+  uid: z.number().int().min(0),
+  allow_suffixes: z.array(z.string()).default([]),
+  port_443: z.boolean().default(false),
+  /** The daemon's https_port, recorded at setup. The relay forwards only here. */
+  relay_port: z.number().int().min(1).max(65535).optional(),
+};
+export const HostsdConfigSchema = z.union([
+  z.object({ ...configFields, version: z.literal(1) }).strict(),
+  z
+    .object({
+      ...configFields,
+      version: z.literal(2),
+      mesh: z
+        .object({ wireguard_go: z.string().startsWith("/").min(2) })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+]);
 
 export type HostsdConfig = z.infer<typeof HostsdConfigSchema>;
 
@@ -45,6 +57,7 @@ export interface HelperStatus {
   entries: number;
   suffixes: string[];
   relay: RelayStatus;
+  mesh?: boolean;
 }
 
 export interface HostsdOptions {
@@ -60,6 +73,7 @@ export interface HostsdOptions {
   /** True when something already answers on the port. Default: try 127.0.0.1 and ::1. */
   probe?: (port: number) => Promise<boolean>;
   log?: (line: string) => void;
+  mesh?: MeshInterface;
 }
 
 export interface HostsdHandle {
@@ -173,6 +187,12 @@ export async function startHostsd(opts: HostsdOptions): Promise<HostsdHandle> {
   const flush = opts.flushDns ?? (() => defaultFlush(platform));
   const relay = new Relay(opts.relayListenPort ?? 443, opts.probe ?? defaultProbe, log);
   const boot = readConfig(opts.configFile);
+  const mesh =
+    opts.mesh ??
+    new MeshInterface({
+      platform,
+      binary: boot.version === 2 ? boot.mesh?.wireguard_go : undefined,
+    });
 
   // The directory stays root's until the socket is ready. chmod and chown below
   // follow symlinks, so in a directory the user already owns (any restart) a
@@ -195,6 +215,7 @@ export async function startHostsd(opts: HostsdOptions): Promise<HostsdHandle> {
     entries: readBlock(readHostsFile(opts.hostsFile)).length,
     suffixes: cfg.allow_suffixes,
     relay: relay.status(),
+    mesh: cfg.version === 2 && cfg.mesh !== undefined,
   });
 
   const handle = async (raw: string): Promise<unknown> => {
@@ -204,21 +225,48 @@ export async function startHostsd(opts: HostsdOptions): Promise<HostsdHandle> {
     } catch {
       return fail("the request is not valid JSON");
     }
-    if (req === null || typeof req !== "object" || Array.isArray(req)) return fail("the request must be an object");
+    if (req === null || typeof req !== "object" || Array.isArray(req))
+      return fail("the request must be an object");
     const body = req as Record<string, unknown>;
     let cfg: HostsdConfig;
     try {
       cfg = readConfig(opts.configFile);
     } catch (err) {
-      return fail(`the helper's config is unreadable: ${err instanceof Error ? err.message : String(err)}`);
+      return fail(
+        `the helper's config is unreadable: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
     await relay.ensure(cfg);
 
     if (body["op"] === "status") return { ok: true, ...status(cfg) };
+    if (typeof body["op"] === "string" && body["op"].startsWith("mesh_")) {
+      if (cfg.version !== 2 || !cfg.mesh)
+        return fail("VPN needs the updated helper; run: reoclo hosts setup");
+      const parsed = MeshRequestSchema.safeParse(body);
+      // Do not return Zod's raw input: it contains a private key.
+      if (!parsed.success)
+        return fail("invalid mesh request: check the address, keys and peer routes");
+      try {
+        const result = await exclusive(() => {
+          switch (parsed.data.op) {
+            case "mesh_up":
+              return mesh.up(parsed.data);
+            case "mesh_down":
+              return mesh.down();
+            case "mesh_status":
+              return mesh.status();
+          }
+        });
+        return { ok: true, ...result };
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : "mesh operation failed");
+      }
+    }
     if (body["op"] !== "set") return fail(`unknown op ${JSON.stringify(body["op"])}`);
 
     const extra = Object.keys(body).filter((k) => k !== "op" && k !== "entries");
-    if (extra.length > 0) return fail(`unexpected field ${JSON.stringify(extra[0])}; a request carries entries only`);
+    if (extra.length > 0)
+      return fail(`unexpected field ${JSON.stringify(extra[0])}; a request carries entries only`);
     const entries = body["entries"];
     if (!Array.isArray(entries)) return fail("entries must be an array of hostnames");
     if (entries.length > MAX_ENTRIES) return fail(`at most ${MAX_ENTRIES} hostnames per request`);
@@ -229,7 +277,9 @@ export async function startHostsd(opts: HostsdOptions): Promise<HostsdHandle> {
     }
     try {
       const wrote = await exclusive(async () => {
-        const result = rewriteHostsFile(opts.hostsFile, (text) => replaceBlock(text, entries as string[]));
+        const result = rewriteHostsFile(opts.hostsFile, (text) =>
+          replaceBlock(text, entries as string[]),
+        );
         if (result.changed) await flush();
         return result.changed;
       });
@@ -274,6 +324,7 @@ export async function startHostsd(opts: HostsdOptions): Promise<HostsdHandle> {
     socketPath: opts.socketPath,
     relay: () => relay.status(),
     async stop() {
+      await exclusive(() => mesh.down());
       await relay.stop();
       await new Promise<void>((r) => server.close(() => r()));
       rmSync(opts.socketPath, { force: true });
