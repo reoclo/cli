@@ -148,6 +148,19 @@ describe("signedIn", () => {
     process.env["REOCLO_MACHINE_TOKEN"] = "rk_m_abc";
     expect(await directory(() => ({})).signedIn()).toBe(true);
   });
+
+  it("checks only the pinned profile, never the active profile or the environment", async () => {
+    seedTenantProfile({ configDir: tmp, apiUrl: "http://127.0.0.1:1", token: "rk_t_x" });
+    process.env["REOCLO_MACHINE_TOKEN"] = "rk_m_abc";
+    const dir = directory(() => ({}));
+    expect(await dir.signedIn("default")).toBe(true);
+    expect(await dir.signedIn("staging")).toBe(false);
+  });
+
+  it("lists organizations through the pinned profile", async () => {
+    await directory(() => ({ memberships: [] })).orgs("staging");
+    expect(boots[0]).toMatchObject({ profile: "staging" });
+  });
 });
 
 describe("translateUpstream", () => {

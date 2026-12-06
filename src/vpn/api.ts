@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bootstrap, requireTenantId } from "../client/bootstrap";
+import { ApiError } from "../client/errors";
 import { deriveDirectUrl } from "../commands/tunnel";
 import { DeviceAddress, MeshEndpoint, OverlayRoute, WireGuardKey } from "../hostsd/mesh-protocol";
 import type { VpnTarget } from "./store";
@@ -36,6 +37,14 @@ const CreatedSchema = z
     config: DeviceConfigSchema,
   })
   .refine((v) => v.device.id === v.config.device_id, "device id differs from its config");
+/**
+ * The 409 codes of an enrolment. The HTTP client reduces `{detail: {code}}` to the code, so the
+ * error message is the code itself.
+ */
+export function enrolConflict(err: unknown): "device_revoked" | "key_in_use" | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  return err.message === "device_revoked" || err.message === "key_in_use" ? err.message : undefined;
+}
 export interface VpnApi {
   tenantId: string;
   profile: string;

@@ -14,7 +14,7 @@ export interface MeshSessionOptions {
   onOpen(): void;
   onMessage(raw: unknown): void;
   onMissing(): void;
-  onError(message: string, terminal?: boolean): void;
+  onError(message: string): void;
   onDisconnect(): void;
   timers?: Timers;
   recovery?: RecoveryPolicy;
@@ -30,7 +30,9 @@ export class MeshSession implements RelaySession {
   private socket?: WebSocket;
   private stopped = true;
   private generation = 0;
-  private authRetried = false;
+  /** Set after a 4401: the next connect asks for fresh credentials once. */
+  private refreshCredentials = false;
+  private authFailed = false;
   private stableTimer?: unknown;
   private readonly timers: Timers;
   private readonly retry: Reconnect;
@@ -46,7 +48,9 @@ export class MeshSession implements RelaySession {
   private async connect(): Promise<void> {
     const generation = ++this.generation;
     try {
-      const credentials = await this.opts.credentials(this.authRetried);
+      const refresh = this.refreshCredentials;
+      this.refreshCredentials = false;
+      const credentials = await this.opts.credentials(refresh);
       if (this.stopped || generation !== this.generation) return;
       const url = new URL("/v1/mesh", credentials.url);
       url.protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";
@@ -64,7 +68,7 @@ export class MeshSession implements RelaySession {
         // An immediately replaced connection must not reset its backoff.
         this.stableTimer = this.timers.set(() => {
           this.retry.reset();
-          this.authRetried = false;
+          this.authFailed = false;
           this.stableTimer = undefined;
         }, 30_000);
         this.opts.onOpen();
@@ -98,21 +102,21 @@ export class MeshSession implements RelaySession {
           this.opts.onMissing();
           return;
         }
-        if (code === 4401) {
-          if (this.authRetried) {
-            this.stop();
-            this.opts.onError(
-              "VPN authentication failed; run reoclo login, then reoclo vpn up",
-              true,
-            );
-            return;
-          }
-          this.authRetried = true;
+        // A refused relay only costs the relayed peers, so it keeps retrying with backoff.
+        const refused = code === 4401;
+        const repeated = refused && this.authFailed;
+        if (refused) {
+          this.authFailed = true;
+          this.refreshCredentials = !repeated;
         }
         this.retry.schedule(() => {
           void this.connect();
         });
         this.opts.onDisconnect();
+        if (repeated)
+          this.opts.onError(
+            "The VPN relay refused this device's credentials, so relayed servers are unreachable. Servers reached directly stay connected. Run reoclo login if it persists.",
+          );
       });
     } catch (err) {
       if (this.stopped || generation !== this.generation) return;

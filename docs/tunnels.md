@@ -35,6 +35,23 @@ The control API includes `retry: { attempt, next_at }` while a retry is schedule
 
 Terminal sessions publish cumulative payload counters to their temporary registration file once per second. The daemon includes them in its traffic events under `terminal:<id>`, so the desktop can graph terminal sessions alongside saved tunnels. Older running terminals must be restarted with the new CLI before they can report counters.
 
+## Pinning a profile on the daemon routes
+
+By default the daemon follows the CLI's active profile. A client that must not follow it, such as the desktop app, passes `profile` on the routes it uses:
+
+| Route               | Where `profile` goes           |
+| ------------------- | ------------------------------ |
+| `GET /v1/vpn`       | query: `?profile=<name>`       |
+| `POST /v1/vpn/up`   | body: `{org, name?, profile?}` |
+| `POST /v1/vpn/down` | body: `{forget?, profile?}`    |
+| `GET /v1/orgs`      | query: `?profile=<name>`       |
+
+When `profile` is given, the daemon uses exactly that profile. If the profile has no stored session, the route answers `401` with `{"error": {"code": "signed_out", "message": ...}}` and does nothing: it never falls back to the active profile, to another profile or to an environment credential. Without `profile` the routes behave as before, including the `x-reoclo-profile` header the CLI sends, which a `profile` in the body overrides.
+
+## VPN status after a removal
+
+`GET /v1/vpn` and the `vpn` event report `state: "removed"` with `error` set to "This device was removed from the mesh. Run reoclo vpn up to add it again." once Reoclo no longer knows the device. The daemon has then stopped the WireGuard interface and its routes, deleted the local key, and does not enrol again until `POST /v1/vpn/up`, which creates a new key. `POST /v1/vpn/up` can also fail with the error codes `device_removed` and `key_in_use`. A refused or failing relay only sets `state: "error"` and `error`; the interface and the servers reached directly stay up.
+
 ## Local certificate domains
 
 CA trust permits `.test`, `.localhost`, `.internal`, `.home.arpa`, `.example` and `.invalid`, including their roots and subdomains. Names are normalized to lowercase, with one trailing dot removed. Public DNS domains and `.local` are rejected at the shared CLI and daemon trust boundary. Remove legacy unsupported suffixes before trusting a replacement CA.

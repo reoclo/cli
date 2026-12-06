@@ -126,7 +126,7 @@ it("re-enrols on 4404 without scheduling a reconnect for the revoked device", as
   }
 });
 
-it("refreshes auth once on 4401 and reports a terminal error if the new credential is refused", async () => {
+it("refreshes auth once on 4401, then reports a relay error and keeps retrying", async () => {
   const server = new WebSocketServer({ port: 0 });
   await once(server, "listening");
   const address = server.address();
@@ -136,6 +136,7 @@ it("refreshes auth once on 4401 and reports a terminal error if the new credenti
   const failed = Promise.withResolvers<string>();
   const timers = new ManualTimers();
   const refreshes: boolean[] = [];
+  let disconnects = 0;
   const session = new MeshSession({
     deviceId: "device",
     publicKey: key,
@@ -148,15 +149,23 @@ it("refreshes auth once on 4401 and reports a terminal error if the new credenti
     onMessage: () => undefined,
     onMissing: () => undefined,
     onError: (message) => failed.resolve(message),
-    onDisconnect: () => disconnected.resolve(),
+    onDisconnect: () => {
+      disconnects++;
+      disconnected.resolve();
+    },
   });
   try {
     session.start();
     await disconnected.promise;
+    expect(disconnects).toBe(1);
     timers.fire();
-    expect(await failed.promise).toContain("reoclo login");
+    expect(await failed.promise).toContain("relay refused");
     expect(refreshes).toEqual([false, true]);
-    expect(timers.pending.size).toBe(0);
+    // The relay is never given up: a retry is already scheduled, and it asks for no more refreshes.
+    expect(timers.pending.size).toBe(1);
+    timers.fire();
+    await new Promise<void>((resolve) => server.once("connection", () => resolve()));
+    expect(refreshes).toEqual([false, true, false]);
   } finally {
     session.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -111,6 +111,16 @@ async function readBody(req: Request): Promise<unknown> {
   }
 }
 
+const ProfileName = VpnTargetSchema.shape.profile;
+
+function profileParam(url: URL): string | undefined {
+  const raw = url.searchParams.get("profile");
+  if (raw === null) return undefined;
+  const parsed = ProfileName.safeParse(raw);
+  if (!parsed.success) throw new ManagerError("invalid", "profile must be a profile name");
+  return parsed.data;
+}
+
 function objectOf(raw: unknown): Record<string, unknown> {
   return raw !== null && typeof raw === "object" && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
@@ -405,6 +415,15 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       return json(await action(), okStatus);
     };
     const directory = (): Directory => opts.directory ?? unavailable("the server directory");
+    /** A pinned profile must have a session of its own: there is no fallback to another profile. */
+    const signedOut = async (profile: string | undefined): Promise<Response | undefined> =>
+      profile === undefined || (await directory().signedIn(profile))
+        ? undefined
+        : fail(
+            401,
+            "signed_out",
+            `profile ${profile} is signed out; run reoclo login --profile ${profile}`,
+          );
 
     if (path === "/v1/ping" && method === "GET")
       return json({ pid: process.pid, version: opts.version });
@@ -412,24 +431,32 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
     if (path === "/v1/vpn" || path === "/v1/vpn/up" || path === "/v1/vpn/down") {
       forbidAgent("managing the VPN");
       const vpn = opts.vpn ?? unavailable("the VPN");
-      if (path === "/v1/vpn" && method === "GET") return json(await vpn.status());
+      if (path === "/v1/vpn" && method === "GET") {
+        const profile = profileParam(url);
+        return (await signedOut(profile)) ?? json(await vpn.status());
+      }
       if (path === "/v1/vpn/up" && method === "POST") {
-        const parsed = VpnTargetSchema.omit({ profile: true }).safeParse(await readBody(req));
+        const parsed = VpnTargetSchema.safeParse(await readBody(req));
         if (!parsed.success)
           throw new ManagerError(
             "invalid",
-            "expected {org, name?} with an organization slug and an optional device name",
+            "expected {org, name?, profile?} with an organization slug, an optional device name and an optional profile",
           );
-        const profile = req.headers.get("x-reoclo-profile");
+        const refused = await signedOut(parsed.data.profile);
+        if (refused) return refused;
+        const profile = parsed.data.profile ?? req.headers.get("x-reoclo-profile");
         return json(await vpn.up({ ...parsed.data, ...(profile ? { profile } : {}) }));
       }
       if (path === "/v1/vpn/down" && method === "POST") {
         const parsed = z
-          .object({ forget: z.boolean().optional() })
+          .object({ forget: z.boolean().optional(), profile: ProfileName })
           .strict()
           .safeParse(await readBody(req));
-        if (!parsed.success) throw new ManagerError("invalid", "expected {forget?: boolean}");
-        return json(await vpn.down(parsed.data.forget ?? false));
+        if (!parsed.success)
+          throw new ManagerError("invalid", "expected {forget?: boolean, profile?: string}");
+        const refused = await signedOut(parsed.data.profile);
+        if (refused) return refused;
+        return json(await vpn.down(parsed.data.forget ?? false, parsed.data.profile));
       }
     }
     if (path === "/v1/settings") {
@@ -465,7 +492,10 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       const profile = objectOf(await readBody(req))["profile"];
       return startLogin(typeof profile === "string" ? profile : undefined);
     }
-    if (path === "/v1/orgs" && method === "GET") return json({ orgs: await directory().orgs() });
+    if (path === "/v1/orgs" && method === "GET") {
+      const profile = profileParam(url);
+      return (await signedOut(profile)) ?? json({ orgs: await directory().orgs(profile) });
+    }
     const orgRoute = /^\/v1\/orgs\/([^/]+)\/servers(?:\/([^/]+)\/ports)?$/.exec(path);
     if (orgRoute && method === "GET") {
       const org = decodeURIComponent(orgRoute[1] ?? "");

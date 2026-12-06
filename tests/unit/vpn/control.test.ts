@@ -9,6 +9,7 @@ import { FakePool } from "../../helpers/fake-pool";
 import { VpnError, type VpnStatus } from "../../../src/vpn/status";
 import { subscribe } from "../../helpers/events";
 import { rejectionOf } from "../../helpers/rejection";
+import { FakeDirectory } from "../../helpers/fake-directory";
 
 let dir: string;
 let server: ControlServer;
@@ -17,6 +18,9 @@ let client: ControlClient;
 let changed: ((v: VpnStatus) => void) | undefined;
 let refusal: VpnError | undefined;
 let received: unknown;
+let receivedProfile: string | undefined;
+let statuses = 0;
+let directory: FakeDirectory;
 const off: VpnStatus = {
   state: "off",
   error: null,
@@ -34,7 +38,11 @@ beforeEach(() => {
   });
   refusal = undefined;
   received = undefined;
+  receivedProfile = undefined;
+  statuses = 0;
+  directory = new FakeDirectory();
   server = startControlServer({
+    directory,
     socketPath,
     manager,
     version: "test",
@@ -43,7 +51,10 @@ beforeEach(() => {
     log: () => undefined,
     onShutdown: () => undefined,
     vpn: {
-      status: () => Promise.resolve(off),
+      status: () => {
+        statuses++;
+        return Promise.resolve(off);
+      },
       up: (target) => {
         received = target;
         if (refusal) return Promise.reject(refusal);
@@ -51,8 +62,9 @@ beforeEach(() => {
         changed?.(view);
         return Promise.resolve(view);
       },
-      down: (forget) => {
+      down: (forget, profile) => {
         received = forget;
+        receivedProfile = profile;
         return Promise.resolve(off);
       },
       onChange: (fn) => {
@@ -106,4 +118,39 @@ it("returns the documented helper refusal code and accepts an empty down body", 
   });
   expect(await client.request<VpnStatus>("POST", "/v1/vpn/down")).toEqual(off);
   expect(received).toBe(false);
+});
+
+it("answers 401 signed_out for a pinned profile with no session and never falls back", async () => {
+  directory.profiles = new Set(["work"]);
+  for (const request of [
+    () => client.vpnStatus("gone"),
+    () => client.vpnUp({ org: "acme", profile: "gone" }),
+    () => client.vpnDown(true, "gone"),
+    () => client.orgs("gone"),
+  ]) {
+    expect(await rejectionOf(request())).toMatchObject({ code: "signed_out", status: 401 });
+  }
+  expect(received).toBeUndefined();
+  expect(statuses).toBe(0);
+  expect(directory.calls).toEqual([]);
+});
+it("uses exactly the pinned profile on the vpn and orgs routes", async () => {
+  directory.profiles = new Set(["work"]);
+  const header = new ControlClient(join(dir, "control.sock"), { profile: "cli-profile" });
+  await header.vpnUp({ org: "acme", profile: "work" });
+  expect(received).toEqual({ org: "acme", profile: "work" });
+  await client.vpnDown(true, "work");
+  expect([received, receivedProfile]).toEqual([true, "work"]);
+  expect(await client.vpnStatus("work")).toEqual(off);
+  expect(await client.orgs("work")).toHaveLength(1);
+  expect(directory.calls).toEqual(["orgs work"]);
+});
+it("keeps the unpinned behaviour: the identity header still picks the profile", async () => {
+  const cli = new ControlClient(join(dir, "control.sock"), { profile: "cli-profile" });
+  await cli.vpnUp({ org: "acme" });
+  expect(received).toEqual({ org: "acme", profile: "cli-profile" });
+  await client.vpnDown(false);
+  expect([received, receivedProfile]).toEqual([false, undefined]);
+  await client.orgs();
+  expect(directory.calls).toEqual(["orgs"]);
 });

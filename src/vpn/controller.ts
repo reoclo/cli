@@ -5,11 +5,17 @@ import type { HelperStatus } from "../hostsd/main";
 import { MeshUpSchema, type MeshSink } from "../hostsd/mesh-protocol";
 import { HostsError } from "../tunnels/hosts-client";
 import type { Timers } from "../tunnels/pool";
-import { vpnApi, type DeviceConfig, type VpnApi } from "./api";
+import { enrolConflict, vpnApi, type DeviceConfig, type VpnApi } from "./api";
 import { MeshRelay } from "./relay";
 import { MeshSession, vpnTimers, type MeshSessionOptions, type RelaySession } from "./session";
-import { serverStatus, VpnError, type VpnStatus } from "./status";
-import { VpnStore, VpnTargetSchema, type VpnTarget } from "./store";
+import {
+  DEVICE_REMOVED_MESSAGE,
+  KEY_IN_USE_MESSAGE,
+  serverStatus,
+  VpnError,
+  type VpnStatus,
+} from "./status";
+import { VpnStore, VpnTargetSchema, type Enrolment, type VpnTarget } from "./store";
 
 export interface VpnOptions {
   stateDir: string;
@@ -41,6 +47,8 @@ export class VpnController {
   private session?: RelaySession;
   private sessionDevice?: string;
   private relayConnected = false;
+  /** Why the relay is unusable. Direct peers are unaffected, so it never stops the VPN. */
+  private relayError?: string;
   private generation = 0;
   private wanted = false;
   private refreshTimer?: unknown;
@@ -144,7 +152,7 @@ export class VpnController {
         this.api = await (this.opts.api ?? vpnApi)(target);
         if (!this.wanted || generation !== this.generation) return this.snapshot();
         this.store.remember({ ...target, profile: this.api.profile });
-        await this.apply(generation, false);
+        await this.apply(generation, true);
         return this.snapshot();
       } catch (err) {
         throw await this.failed(err);
@@ -153,11 +161,11 @@ export class VpnController {
       }
     });
   }
-  refresh(enrol = false): Promise<VpnStatus> {
+  refresh(): Promise<VpnStatus> {
     return this.exclusive(async () => {
       if (!this.wanted || !this.api || !this.target) return this.snapshot();
       try {
-        await this.apply(this.generation, enrol);
+        await this.apply(this.generation, false);
       } catch (err) {
         await this.failed(err);
       } finally {
@@ -166,40 +174,41 @@ export class VpnController {
       return this.snapshot();
     });
   }
-  private async apply(generation: number, enrol: boolean): Promise<void> {
+  /**
+   * Only an explicit `up` may enrol. A refresh that finds the device gone stops the VPN: re-enrolling
+   * there would undo a revoke made in the dashboard.
+   */
+  private async apply(generation: number, explicit: boolean): Promise<void> {
     const api = this.api;
     const target = this.target;
     if (!api || !target || !this.wanted || generation !== this.generation) return;
-    const keys = this.store.keys(target.org);
     let device = this.store.device(target.org);
+    let keys = device ? this.store.keys(target.org) : undefined;
     if (device && (device.profile !== api.profile || device.api !== api.origin))
       throw new VpnError(
         "api_error",
         "this VPN enrolment belongs to a different profile or API; use that profile to forget it first",
       );
     let config: DeviceConfig | undefined;
-    if (device && !enrol) {
+    let name = device?.name;
+    if (device) {
       try {
         config = await api.config(device.device_id);
       } catch (err) {
         if (!(err instanceof NotFoundError)) throw err;
+        if (!explicit) throw new VpnError("device_removed", DEVICE_REMOVED_MESSAGE);
+        // A removed device's key is dead: enrolling again needs a new pair.
+        this.store.forget(target.org);
+        device = undefined;
+        keys = undefined;
       }
     }
     if (!config) {
-      const created = await api.create(
-        target.name ?? device?.name ?? hostname().slice(0, 60),
-        keys.publicKey,
-      );
-      config = created.config;
-      device = {
-        device_id: created.device.id,
-        name: created.device.name,
-        profile: api.profile,
-        api: api.origin,
-      };
-      this.store.save(target.org, device);
+      const enrolled = await this.enrol(api, target, name);
+      ({ config, device, keys } = enrolled);
+      name = device.name;
     }
-    if (!this.wanted || generation !== this.generation || !device) return;
+    if (!this.wanted || generation !== this.generation || !device || !keys) return;
     if (config.device_id !== device.device_id)
       throw new VpnError("api_error", "the API returned a different VPN device");
     const endpoints = await this.relay.sync(config.peers, 51821);
@@ -228,6 +237,7 @@ export class VpnController {
     if (config.peers.some((p) => p.needs_relay) && this.sessionDevice !== device.device_id) {
       this.session?.stop();
       this.relayConnected = false;
+      this.relayError = undefined;
       this.sessionDevice = device.device_id;
       this.session = (this.opts.session ?? ((o) => new MeshSession(o)))({
         deviceId: device.device_id,
@@ -237,30 +247,31 @@ export class VpnController {
         onOpen: () => {
           if (generation === this.generation && this.wanted) {
             this.relayConnected = true;
+            this.relayError = undefined;
             void this.refresh();
           }
         },
         onMessage: (raw) => this.relay.fromGateway(raw),
+        // The gateway does not know the device. The next timed refresh asks the API whether it was
+        // removed, and otherwise starts a new relay session; refreshing at once could loop.
         onMissing: () => {
           if (generation === this.generation && this.wanted) {
             this.sessionDevice = undefined;
-            void this.refresh(true);
+            this.relayConnected = false;
+            this.relayError = "the VPN relay does not know this device";
+            this.publish({ state: "error", error: this.relayError });
           }
         },
         onDisconnect: () => {
           if (generation === this.generation && this.wanted) {
             this.relayConnected = false;
-            this.publish({ state: "connecting", error: null });
+            this.publish({ state: "connecting", error: this.relayError ?? null });
           }
         },
-        onError: (error, terminal) => {
+        onError: (error) => {
           if (generation !== this.generation || !this.wanted) return;
-          if (terminal) {
-            this.wanted = false;
-            void this.exclusive(async () => {
-              await this.failed(new VpnError("not_signed_in", error));
-            });
-          } else this.publish({ state: "error", error });
+          this.relayError = error;
+          this.publish({ state: "error", error });
         },
       });
       this.session.start();
@@ -268,10 +279,12 @@ export class VpnController {
       this.session?.stop();
       this.session = undefined;
       this.sessionDevice = undefined;
+      this.relayError = undefined;
     }
+    const relayWaiting = config.peers.some((p) => p.needs_relay) && !this.relayConnected;
     this.publish({
-      state: config.peers.some((p) => p.needs_relay) && !this.relayConnected ? "connecting" : "on",
-      error: null,
+      state: this.relayError ? "error" : relayWaiting ? "connecting" : "on",
+      error: this.relayError ?? null,
       org: target.org,
       device: {
         id: device.device_id,
@@ -291,25 +304,102 @@ export class VpnController {
           }, 30_000)
         : undefined;
   }
-  private async failed(err: unknown): Promise<VpnError> {
-    const failure =
-      err instanceof VpnError
-        ? err
-        : new VpnError(
-            (err instanceof ApiError && err.status === 401) ||
-              (err instanceof Error && "exitCode" in err && err.exitCode === 3)
-              ? "not_signed_in"
-              : "api_error",
-            err instanceof Error ? err.message : "VPN operation failed",
+  /** A new enrolment. A key the server has revoked gets one retry with a new key pair. */
+  private async enrol(
+    api: VpnApi,
+    target: VpnTarget,
+    name: string | undefined,
+  ): Promise<{ config: DeviceConfig; device: Enrolment; keys: ReturnType<VpnStore["keys"]> }> {
+    for (let attempt = 0; ; attempt++) {
+      const keys = this.store.keys(target.org);
+      try {
+        const created = await api.create(
+          target.name ?? name ?? hostname().slice(0, 60),
+          keys.publicKey,
+        );
+        const device = {
+          device_id: created.device.id,
+          name: created.device.name,
+          profile: api.profile,
+          api: api.origin,
+        };
+        this.store.save(target.org, device);
+        return { config: created.config, device, keys };
+      } catch (err) {
+        const conflict = enrolConflict(err);
+        if (conflict === "key_in_use") throw new VpnError("key_in_use", KEY_IN_USE_MESSAGE);
+        if (conflict !== "device_revoked" || attempt > 0) throw err;
+        this.store.forget(target.org);
+      }
+    }
+  }
+  /**
+   * Removes the server-side device before the local key goes. When the enrolment response was lost
+   * there is no device id, but enrolling the same key again hands the device back so it can be removed.
+   */
+  private async removeRemote(api: VpnApi, target: VpnTarget, device?: Enrolment): Promise<void> {
+    if (device && (device.profile !== api.profile || device.api !== api.origin))
+      throw new VpnError("api_error", "use the enrolment's original profile to forget it");
+    try {
+      let deviceId = device?.device_id;
+      if (!deviceId) {
+        try {
+          const created = await api.create(
+            target.name ?? hostname().slice(0, 60),
+            this.store.keys(target.org).publicKey,
           );
+          deviceId = created.device.id;
+        } catch (err) {
+          // The key belongs to no device of ours, or its device is already gone.
+          if (!enrolConflict(err)) throw err;
+        }
+      }
+      if (!deviceId) return;
+      try {
+        await api.remove(deviceId);
+      } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+      }
+    } catch (err) {
+      const cause = this.classify(err);
+      throw new VpnError(
+        cause.code,
+        `could not remove this device from Reoclo, so its key was kept: ${cause.message}. Run reoclo vpn down --forget again to retry.`,
+      );
+    }
+  }
+  private classify(err: unknown): VpnError {
+    return err instanceof VpnError
+      ? err
+      : new VpnError(
+          (err instanceof ApiError && err.status === 401) ||
+            (err instanceof Error && "exitCode" in err && err.exitCode === 3)
+            ? "not_signed_in"
+            : "api_error",
+          err instanceof Error ? err.message : "VPN operation failed",
+        );
+  }
+  private async failed(err: unknown): Promise<VpnError> {
+    const failure = this.classify(err);
+    const removed = failure.code === "device_removed";
+    if (removed) {
+      this.wanted = false;
+      this.generation++;
+    }
     try {
       await this.teardown();
+      // The removed device's key must never be enrolled again.
+      if (removed && this.target) this.store.forget(this.target.org);
     } catch (cleanup) {
       const message = `${failure.message}; VPN cleanup failed: ${cleanup instanceof Error ? cleanup.message : "unknown helper error"}`;
       this.publish({ state: "error", error: message });
       return new VpnError(failure.code, message);
     }
-    this.publish({ state: "error", error: failure.message });
+    this.publish(
+      removed
+        ? { state: "removed", error: failure.message, device: null, servers: [] }
+        : { state: "error", error: failure.message },
+    );
     return failure;
   }
   private async teardown(): Promise<void> {
@@ -319,6 +409,7 @@ export class VpnController {
     this.session = undefined;
     this.sessionDevice = undefined;
     this.relayConnected = false;
+    this.relayError = undefined;
     try {
       if (this.managing) {
         await this.opts.helper.meshDown();
@@ -330,7 +421,7 @@ export class VpnController {
       this.config = undefined;
     }
   }
-  down(forget = false): Promise<VpnStatus> {
+  down(forget = false, profile?: string): Promise<VpnStatus> {
     this.supported();
     this.wanted = false;
     this.generation++;
@@ -339,16 +430,16 @@ export class VpnController {
       try {
         await this.teardown();
         if (forget && this.target) {
-          const api = this.api ?? (await (this.opts.api ?? vpnApi)(this.target));
           const device = this.store.device(this.target.org);
-          if (device) {
-            if (device.profile !== api.profile || device.api !== api.origin)
-              throw new VpnError("api_error", "use the enrolment's original profile to forget it");
-            try {
-              await api.remove(device.device_id);
-            } catch (err) {
-              if (!(err instanceof NotFoundError)) throw err;
-            }
+          if (device || this.store.hasKey(this.target.org)) {
+            const api =
+              this.api && (!profile || this.api.profile === profile)
+                ? this.api
+                : await (this.opts.api ?? vpnApi)({
+                    ...this.target,
+                    ...(profile ? { profile } : {}),
+                  });
+            await this.removeRemote(api, this.target, device);
           }
           this.store.forget(this.target.org);
           this.store.clearTarget();

@@ -9,6 +9,7 @@ import {
   formatListing,
   helperLine,
   isCompiledBinary,
+  mergeHostsSetup,
   registerHosts,
 } from "../../../src/commands/hosts";
 import { mergeSuffixes } from "../../../src/commands/tunnel-trust";
@@ -111,6 +112,40 @@ describe("--port-443", () => {
     expect(await answers(port, "127.0.0.1")).toBe(true);
     await new Promise<void>((r) => server.close(() => r()));
     expect(await answers(port, "127.0.0.1")).toBe(false);
+  });
+});
+
+describe("a rerun of setup", () => {
+  const configured = helper({
+    suffixes: ["internal", "corp.example.com"],
+    relay: { enabled: true, listening: true, port: 8443 },
+  });
+
+  it("keeps the allowed suffixes and the port 443 relay when no flag is given", () => {
+    expect(mergeHostsSetup(configured, {})).toEqual({
+      allowSuffix: ["internal", "corp.example.com"],
+      port443: true,
+      relayKept: true,
+    });
+  });
+
+  it("keeps the relay when the caller passes port443 as false, as tunnel setup does", () => {
+    expect(mergeHostsSetup(configured, { port443: false }).port443).toBe(true);
+  });
+
+  it("adds the suffixes and the relay a flag asks for to what is there", () => {
+    expect(mergeHostsSetup(helper({ suffixes: ["internal"] }), { allowSuffix: ["corp.example.com", "internal"], port443: true })).toEqual({
+      allowSuffix: ["internal", "corp.example.com"],
+      port443: true,
+      relayKept: false,
+    });
+  });
+
+  it("starts from the flags when the helper is not installed or cannot be read", () => {
+    const flags = { allowSuffix: ["internal"] };
+    const fresh = { allowSuffix: ["internal"], port443: false, relayKept: false };
+    expect(mergeHostsSetup(helper({ installed: false, suffixes: ["old"] }), flags)).toEqual(fresh);
+    expect(mergeHostsSetup(helper({ error: "boom", suffixes: ["old"] }), flags)).toEqual(fresh);
   });
 });
 
