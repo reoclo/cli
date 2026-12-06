@@ -375,12 +375,12 @@ it("reports a relay authentication failure without stopping the direct peers", a
   if (!session) throw new Error("relay did not start");
   session.onError("relay refused the credentials");
   expect(await f.controller.status()).toMatchObject({
-    state: "error",
+    state: "on",
     error: "relay refused the credentials",
   });
   f.timers.fire();
   expect(await f.controller.status()).toMatchObject({
-    state: "error",
+    state: "on",
     error: "relay refused the credentials",
     servers: [
       { name: "db", relayed: false },
@@ -391,6 +391,24 @@ it("reports a relay authentication failure without stopping the direct peers", a
   expect(f.timers.pending.size).toBe(1);
   session.onOpen();
   expect(await f.controller.status()).toMatchObject({ state: "on", error: null });
+});
+it("reports an error when the relay fails and every server needs it", async () => {
+  const f = fixture();
+  const only = f.config.peers[0];
+  if (!only) throw new Error("fixture has no peer");
+  f.setConfig({
+    ...f.config,
+    peers: [{ ...only, endpoint: null, needs_relay: true }],
+  });
+  await f.controller.up({ org: "acme" });
+  const session = f.sessions[0];
+  if (!session) throw new Error("relay did not start");
+  session.onError("relay refused the credentials");
+  expect(await f.controller.status()).toMatchObject({
+    state: "error",
+    error: "relay refused the credentials",
+  });
+  expect(f.counts().downs).toBe(0);
 });
 it("re-checks a device the relay does not know instead of enrolling it again", async () => {
   const f = fixture();

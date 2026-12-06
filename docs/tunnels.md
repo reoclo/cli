@@ -50,7 +50,7 @@ When `profile` is given, the daemon uses exactly that profile. If the profile ha
 
 ## VPN status after a removal
 
-`GET /v1/vpn` and the `vpn` event report `state: "removed"` with `error` set to "This device was removed from the mesh. Run reoclo vpn up to add it again." once Reoclo no longer knows the device. The daemon has then stopped the WireGuard interface and its routes, deleted the local key, and does not enrol again until `POST /v1/vpn/up`, which creates a new key. `POST /v1/vpn/up` can also fail with the error codes `device_removed` and `key_in_use`. A refused or failing relay only sets `state: "error"` and `error`; the interface and the servers reached directly stay up.
+`GET /v1/vpn` and the `vpn` event report `state: "removed"` with `error` set to "This device was removed from the mesh. Run reoclo vpn up to add it again." once Reoclo no longer knows the device. The daemon has then stopped the WireGuard interface and its routes, deleted the local key, and does not enrol again until `POST /v1/vpn/up`, which creates a new key. `POST /v1/vpn/up` can also fail with the error codes `device_removed` and `key_in_use`. A refused or failing relay never stops the VPN: it sets `error`, the relayed servers show as unhealthy, and `state` stays `"on"` while any server is reached directly. Only when every server needs the relay does a relay failure make `state` `"error"`.
 
 ## Local certificate domains
 

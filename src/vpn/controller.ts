@@ -259,19 +259,22 @@ export class VpnController {
             this.sessionDevice = undefined;
             this.relayConnected = false;
             this.relayError = "the VPN relay does not know this device";
-            this.publish({ state: "error", error: this.relayError });
+            this.publish({ state: this.relayDownState(true), error: this.relayError });
           }
         },
         onDisconnect: () => {
           if (generation === this.generation && this.wanted) {
             this.relayConnected = false;
-            this.publish({ state: "connecting", error: this.relayError ?? null });
+            this.publish({
+              state: this.relayDownState(this.relayError !== undefined),
+              error: this.relayError ?? null,
+            });
           }
         },
         onError: (error) => {
           if (generation !== this.generation || !this.wanted) return;
           this.relayError = error;
-          this.publish({ state: "error", error });
+          this.publish({ state: this.relayDownState(true), error });
         },
       });
       this.session.start();
@@ -283,7 +286,11 @@ export class VpnController {
     }
     const relayWaiting = config.peers.some((p) => p.needs_relay) && !this.relayConnected;
     this.publish({
-      state: this.relayError ? "error" : relayWaiting ? "connecting" : "on",
+      state: this.relayError
+        ? this.relayDownState(true)
+        : relayWaiting
+          ? this.relayDownState(false)
+          : "on",
       error: this.relayError ?? null,
       org: target.org,
       device: {
@@ -303,6 +310,14 @@ export class VpnController {
             void this.refresh();
           }, 30_000)
         : undefined;
+  }
+  /**
+   * The relay carries only the relayed servers. While any server is reached directly the VPN is on,
+   * and a relay problem shows in `error` beside it.
+   */
+  private relayDownState(failed: boolean): "on" | "connecting" | "error" {
+    if (this.config?.peers.some((p) => !p.needs_relay)) return "on";
+    return failed ? "error" : "connecting";
   }
   /** A new enrolment. A key the server has revoked gets one retry with a new key pair. */
   private async enrol(
