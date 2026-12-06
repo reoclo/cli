@@ -11,6 +11,7 @@ import { MeshSession, vpnTimers, type MeshSessionOptions, type RelaySession } fr
 import {
   DEVICE_REMOVED_MESSAGE,
   KEY_IN_USE_MESSAGE,
+  RELAY_DOWN_MESSAGE,
   serverStatus,
   VpnError,
   type VpnStatus,
@@ -49,6 +50,8 @@ export class VpnController {
   private relayConnected = false;
   /** Why the relay is unusable. Direct peers are unaffected, so it never stops the VPN. */
   private relayError?: string;
+  /** The relay refused this device or does not know it, rather than just being unreachable. */
+  private relayFailed = false;
   private generation = 0;
   private wanted = false;
   private refreshTimer?: unknown;
@@ -106,7 +109,12 @@ export class VpnController {
         try {
           const observed = await this.opts.helper.meshStatus();
           this.publish({
-            servers: serverStatus(this.config, observed, (this.opts.now ?? Date.now)()),
+            servers: serverStatus(
+              this.config,
+              observed,
+              (this.opts.now ?? Date.now)(),
+              this.relayConnected,
+            ),
             ...(!observed.running
               ? ({ state: "error", error: "the WireGuard interface stopped" } as const)
               : {}),
@@ -238,6 +246,7 @@ export class VpnController {
       this.session?.stop();
       this.relayConnected = false;
       this.relayError = undefined;
+      this.relayFailed = false;
       this.sessionDevice = device.device_id;
       this.session = (this.opts.session ?? ((o) => new MeshSession(o)))({
         deviceId: device.device_id,
@@ -248,6 +257,7 @@ export class VpnController {
           if (generation === this.generation && this.wanted) {
             this.relayConnected = true;
             this.relayError = undefined;
+            this.relayFailed = false;
             void this.refresh();
           }
         },
@@ -259,21 +269,24 @@ export class VpnController {
             this.sessionDevice = undefined;
             this.relayConnected = false;
             this.relayError = "the VPN relay does not know this device";
+            this.relayFailed = true;
             this.publish({ state: this.relayDownState(true), error: this.relayError });
           }
         },
         onDisconnect: () => {
           if (generation === this.generation && this.wanted) {
             this.relayConnected = false;
+            this.relayError ??= RELAY_DOWN_MESSAGE;
             this.publish({
-              state: this.relayDownState(this.relayError !== undefined),
-              error: this.relayError ?? null,
+              state: this.relayDownState(this.relayFailed),
+              error: this.relayError,
             });
           }
         },
         onError: (error) => {
           if (generation !== this.generation || !this.wanted) return;
           this.relayError = error;
+          this.relayFailed = true;
           this.publish({ state: this.relayDownState(true), error });
         },
       });
@@ -283,14 +296,11 @@ export class VpnController {
       this.session = undefined;
       this.sessionDevice = undefined;
       this.relayError = undefined;
+      this.relayFailed = false;
     }
     const relayWaiting = config.peers.some((p) => p.needs_relay) && !this.relayConnected;
     this.publish({
-      state: this.relayError
-        ? this.relayDownState(true)
-        : relayWaiting
-          ? this.relayDownState(false)
-          : "on",
+      state: this.relayError || relayWaiting ? this.relayDownState(this.relayFailed) : "on",
       error: this.relayError ?? null,
       org: target.org,
       device: {
@@ -298,7 +308,7 @@ export class VpnController {
         name: device.name ?? target.name ?? hostname(),
         address: config.address,
       },
-      servers: serverStatus(config, observed, (this.opts.now ?? Date.now)()),
+      servers: serverStatus(config, observed, (this.opts.now ?? Date.now)(), this.relayConnected),
     });
   }
   private schedule(): void {
@@ -425,6 +435,7 @@ export class VpnController {
     this.sessionDevice = undefined;
     this.relayConnected = false;
     this.relayError = undefined;
+    this.relayFailed = false;
     try {
       if (this.managing) {
         await this.opts.helper.meshDown();

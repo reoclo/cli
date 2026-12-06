@@ -8,7 +8,7 @@ import type { MeshSessionOptions } from "../../../src/vpn/session";
 import type { MeshStatus, MeshUp } from "../../../src/hostsd/mesh-protocol";
 import { ManualTimers } from "../../helpers/fake-pool";
 import { ApiError, NotFoundError } from "../../../src/client/errors";
-import { DEVICE_REMOVED_MESSAGE } from "../../../src/vpn/status";
+import { DEVICE_REMOVED_MESSAGE, RELAY_DOWN_MESSAGE } from "../../../src/vpn/status";
 import { VpnStore } from "../../../src/vpn/store";
 import { rejectionOf } from "../../helpers/rejection";
 
@@ -391,6 +391,45 @@ it("reports a relay authentication failure without stopping the direct peers", a
   expect(f.timers.pending.size).toBe(1);
   session.onOpen();
   expect(await f.controller.status()).toMatchObject({ state: "on", error: null });
+});
+it("names a dropped relay and marks relayed servers stale while direct ones keep the VPN on", async () => {
+  const f = fixture();
+  const relayed = f.config.peers[0];
+  if (!relayed) throw new Error("fixture has no peer");
+  f.setConfig({
+    ...f.config,
+    peers: [
+      {
+        ...relayed,
+        name: "direct",
+        public_key: Buffer.alloc(32, 4).toString("base64"),
+        allowed_ips: ["100.64.0.3/32"],
+      },
+      { ...relayed, name: "relayed", endpoint: null, needs_relay: true },
+    ],
+  });
+  await f.controller.up({ org: "acme" });
+  const session = f.sessions[0];
+  if (!session) throw new Error("relay did not start");
+  session.onOpen();
+  expect(await f.controller.status()).toMatchObject({
+    state: "on",
+    error: null,
+    servers: [{ name: "direct" }, { name: "relayed", relayed: true, health: "healthy" }],
+  });
+  session.onDisconnect();
+  expect(await f.controller.status()).toMatchObject({
+    state: "on",
+    error: RELAY_DOWN_MESSAGE,
+    servers: [{ name: "direct" }, { name: "relayed", relayed: true, health: "stale" }],
+  });
+  expect(f.counts().downs).toBe(0);
+  session.onOpen();
+  expect(await f.controller.status()).toMatchObject({
+    state: "on",
+    error: null,
+    servers: [{ name: "direct" }, { name: "relayed", health: "healthy" }],
+  });
 });
 it("reports an error when the relay fails and every server needs it", async () => {
   const f = fixture();
