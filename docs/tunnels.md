@@ -46,7 +46,7 @@ By default the daemon follows the CLI's active profile. A client that must not f
 | `POST /v1/vpn/down` | body: `{forget?, profile?}`    |
 | `GET /v1/orgs`      | query: `?profile=<name>`       |
 
-When `profile` is given, the daemon uses exactly that profile. If the profile has no stored session, the route answers `401` with `{"error": {"code": "signed_out", "message": ...}}` and does nothing: it never falls back to the active profile, to another profile or to an environment credential. Without `profile` the routes behave as before, including the `x-reoclo-profile` header the CLI sends, which a `profile` in the body overrides.
+When `profile` is given, the daemon uses exactly that profile. If the profile has no stored session, the route answers `401` with `{"error": {"code": "signed_out", "message": ...}}` and does nothing: it never falls back to the active profile, to another profile or to an environment credential. Without `profile` the routes behave as before, including the `x-reoclo-profile` header the CLI sends, which a `profile` in the body overrides. `GET /v1/status` reports the profile the daemon uses when a request names none as `profile` (absent under an environment credential), so a client can pin it on its first status reply and send it on every VPN request after that.
 
 ## VPN status after a removal
 

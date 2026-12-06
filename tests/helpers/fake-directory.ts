@@ -10,6 +10,7 @@ export class FakeDirectory implements Directory {
   signed = true;
   /** The stored profiles a pinned `signedIn(profile)` accepts. */
   profiles = new Set(["default"]);
+  active: string | undefined = "default";
   failWith?: Error;
   serverId = "s1";
 
@@ -19,6 +20,10 @@ export class FakeDirectory implements Directory {
 
   signedIn(profile?: string): Promise<boolean> {
     return Promise.resolve(profile === undefined ? this.signed : this.profiles.has(profile));
+  }
+
+  activeProfile(): Promise<string | undefined> {
+    return Promise.resolve(this.active);
   }
 
   orgs(profile?: string): Promise<OrgView[]> {

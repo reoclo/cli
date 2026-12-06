@@ -229,11 +229,12 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
 
   const status = async (): Promise<unknown> => {
     const tunnels = manager.list();
-    const [ca, hosts, signedIn, tailscale] = await Promise.all([
+    const [ca, hosts, signedIn, tailscale, profile] = await Promise.all([
       probe("ca", manager.caStatus()),
       probe("hosts", manager.hostsStatus()),
       probe("signedIn", opts.directory?.signedIn()),
       probe("tailscale", manager.tailscaleStatus()),
+      opts.directory?.activeProfile().catch(() => undefined),
     ]);
     const byState: Record<string, number> = Object.fromEntries(TUNNEL_STATES.map((s) => [s, 0]));
     for (const t of tunnels) byState[t.state] = (byState[t.state] ?? 0) + 1;
@@ -245,6 +246,7 @@ export function startControlServer(opts: ControlServerOptions): ControlServer {
       state_dir: opts.stateDir,
       socket: opts.socketPath,
       ...(signedIn === undefined ? {} : { signed_in: signedIn }),
+      ...(profile ? { profile } : {}),
       tunnels: {
         total: tunnels.length,
         enabled: tunnels.filter((t) => t.enabled).length,

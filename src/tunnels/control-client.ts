@@ -37,6 +37,8 @@ export interface DaemonStatus {
   state_dir: string;
   socket: string;
   signed_in?: boolean;
+  /** The profile the daemon uses when a request names none. */
+  profile?: string;
   tunnels: { total: number; enabled: number; by_state: Record<string, number> };
   https?: { port: number; listening: boolean; error?: string };
   ca?: CaStatus;
