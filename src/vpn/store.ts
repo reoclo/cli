@@ -106,6 +106,9 @@ export class VpnStore {
     if (!publicJwk.x) throw new MeshError("could not derive the WireGuard public key");
     return { privateKey: key, publicKey: Buffer.from(publicJwk.x, "base64url").toString("base64") };
   }
+  hasKey(org: string): boolean {
+    return this.read(this.path(org, "key")) !== undefined;
+  }
   device(org: string): Enrolment | undefined {
     const raw = this.read(this.path(org, "json"));
     return raw === undefined ? undefined : DeviceSchema.parse(JSON.parse(raw));

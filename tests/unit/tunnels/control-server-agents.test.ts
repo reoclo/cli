@@ -150,6 +150,12 @@ describe("directory routes", () => {
     directory.signed = false;
     expect((await cli.status()).signed_in).toBe(false);
   });
+
+  it("reports the profile it uses when a request names none", async () => {
+    expect((await cli.status()).profile).toBe("default");
+    directory.active = undefined;
+    expect((await cli.status()).profile).toBeUndefined();
+  });
 });
 
 describe("ad-hoc open", () => {

@@ -52,11 +52,11 @@ reoclo vpn down
 reoclo vpn down --forget
 ```
 
-`hosts setup` installs the bundled wireguard-go binary with the root helper. Run it once again if your helper predates VPN support. `vpn up` uses the selected profile's organization unless `--org`, `REOCLO_ORG` or the project's `.reoclo` file selects another. Only one organization can be connected at a time. The commands start the tunnel daemon when needed. Windows is unsupported.
+`hosts setup` installs the bundled wireguard-go binary with the root helper. Run it once again if your helper predates VPN support; a rerun keeps the allowed suffixes and the port 443 relay already set, and its flags only add to them. `vpn up` uses the selected profile's organization unless `--org`, `REOCLO_ORG` or the project's `.reoclo` file selects another. Only one organization can be connected at a time. The commands start the tunnel daemon when needed. Windows is unsupported.
 
 The daemon enrols the device and keeps its private key under its state directory in `vpn/<org>.key`, with mode 0600. Only the public key reaches Reoclo. Peer configuration refreshes every 30 seconds and after a relay reconnect. Public servers use direct UDP; tunnels-only servers use the gateway relay. The helper installs individual /32 routes, leaving aggregate routes such as Tailscale's 100.64.0.0/10 untouched.
 
-`down` removes the local interface and keeps the enrolment for the next `up`. `down --forget` also revokes the device and removes its key. If revocation fails, the files stay so you can retry. VPN connections stay off after a daemon restart until you run `up` again. Use `-o json` for the daemon status body, including server handshake health.
+`down` removes the local interface and keeps the enrolment for the next `up`. `down --forget` first deletes the device from Reoclo, then removes the key; if the deletion fails, the command says so and the key stays so you can retry. If an earlier `up` lost its response, `down --forget` still finds and deletes the device that key created. A device removed in the dashboard stops the VPN within 30 seconds and `vpn status` reports `removed`; nothing enrols it again until you run `up`, which creates a new key. If `up` reports that the key is in use by another device, run `down --forget` and then `up`. A relay failure, including a refused relay login, only affects servers that use the relay: servers reached directly stay connected and `vpn status` shows the relay error. VPN connections stay off after a daemon restart until you run `up` again. Use `-o json` for the daemon status body, including server handshake health.
 
 ## Documentation
 

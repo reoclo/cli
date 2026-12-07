@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedTenantProfile } from "../../helpers/seed-profile";
-import { DeviceConfigSchema, vpnApi } from "../../../src/vpn/api";
+import { DeviceConfigSchema, enrolConflict, vpnApi } from "../../../src/vpn/api";
+import { rejectionOf } from "../../helpers/rejection";
 import { serverStatus } from "../../../src/vpn/status";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -113,4 +114,38 @@ it.each([
       1_000_000,
     )[0],
   ).toMatchObject({ last_handshake_at: at, health });
+});
+
+it("reads the enrolment conflict code from a 409 and parses an adopted 200", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vpn-api-"));
+  const saved = process.env.REOCLO_CONFIG_DIR;
+  process.env.REOCLO_CONFIG_DIR = dir;
+  let conflict: string | undefined = "key_in_use";
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      conflict
+        ? Response.json({ detail: { code: conflict } }, { status: 409 })
+        : Response.json({ device: { id, name: "laptop" }, config }, { status: 200 }),
+  });
+  try {
+    seedTenantProfile({
+      configDir: dir,
+      apiUrl: server.url.toString(),
+      token: "test-user-token",
+      tenantId: tenant,
+    });
+    const api = await vpnApi({ org: "acme" }, "https://direct.example.test");
+    expect(enrolConflict(await rejectionOf(api.create("laptop", key)))).toBe("key_in_use");
+    conflict = "device_revoked";
+    expect(enrolConflict(await rejectionOf(api.create("laptop", key)))).toBe("device_revoked");
+    conflict = undefined;
+    expect((await api.create("laptop", key)).device.id).toBe(id);
+  } finally {
+    await server.stop();
+    if (saved === undefined) delete process.env.REOCLO_CONFIG_DIR;
+    else process.env.REOCLO_CONFIG_DIR = saved;
+    rmSync(dir, { force: true, recursive: true });
+  }
 });

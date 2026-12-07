@@ -8,6 +8,9 @@ import type { Directory, OrgView, PortView, ResolvedServer, ServerView } from ".
 export class FakeDirectory implements Directory {
   calls: string[] = [];
   signed = true;
+  /** The stored profiles a pinned `signedIn(profile)` accepts. */
+  profiles = new Set(["default"]);
+  active: string | undefined = "default";
   failWith?: Error;
   serverId = "s1";
 
@@ -15,12 +18,16 @@ export class FakeDirectory implements Directory {
     if (this.failWith) throw this.failWith;
   }
 
-  signedIn(): Promise<boolean> {
-    return Promise.resolve(this.signed);
+  signedIn(profile?: string): Promise<boolean> {
+    return Promise.resolve(profile === undefined ? this.signed : this.profiles.has(profile));
   }
 
-  orgs(): Promise<OrgView[]> {
-    this.calls.push("orgs");
+  activeProfile(): Promise<string | undefined> {
+    return Promise.resolve(this.active);
+  }
+
+  orgs(profile?: string): Promise<OrgView[]> {
+    this.calls.push(profile === undefined ? "orgs" : `orgs ${profile}`);
     this.check();
     return Promise.resolve([{ id: "t1", slug: "acme", name: "Acme" }]);
   }

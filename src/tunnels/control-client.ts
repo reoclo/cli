@@ -37,6 +37,8 @@ export interface DaemonStatus {
   state_dir: string;
   socket: string;
   signed_in?: boolean;
+  /** The profile the daemon uses when a request names none. */
+  profile?: string;
   tunnels: { total: number; enabled: number; by_state: Record<string, number> };
   https?: { port: number; listening: boolean; error?: string };
   ca?: CaStatus;
@@ -61,6 +63,10 @@ export interface ClientIdentity {
 export interface GatedReply<T> {
   status: number;
   body: T | ApprovalView;
+}
+
+function profileQuery(profile: string | undefined): string {
+  return profile ? `?profile=${encodeURIComponent(profile)}` : "";
 }
 
 export class ControlClient {
@@ -129,14 +135,19 @@ export class ControlClient {
   status(): Promise<DaemonStatus> {
     return this.request("GET", "/v1/status");
   }
-  vpnStatus(): Promise<VpnStatus> {
-    return this.request("GET", "/v1/vpn");
+  vpnStatus(profile?: string): Promise<VpnStatus> {
+    return this.request("GET", `/v1/vpn${profileQuery(profile)}`);
   }
-  vpnUp(body: { org: string; name?: string }): Promise<VpnStatus> {
+  vpnUp(body: { org: string; name?: string; profile?: string }): Promise<VpnStatus> {
     return this.request("POST", "/v1/vpn/up", body, 120_000);
   }
-  vpnDown(forget = false): Promise<VpnStatus> {
-    return this.request("POST", "/v1/vpn/down", { forget }, 120_000);
+  vpnDown(forget = false, profile?: string): Promise<VpnStatus> {
+    return this.request(
+      "POST",
+      "/v1/vpn/down",
+      { forget, ...(profile ? { profile } : {}) },
+      120_000,
+    );
   }
   async tunnels(): Promise<TunnelView[]> {
     return (await this.request<{ tunnels: TunnelView[] }>("GET", "/v1/tunnels")).tunnels;
@@ -202,8 +213,9 @@ export class ControlClient {
   deny(id: string): Promise<ApprovalView> {
     return this.request("POST", `/v1/approvals/${encodeURIComponent(id)}/deny`);
   }
-  async orgs(): Promise<OrgView[]> {
-    return (await this.request<{ orgs: OrgView[] }>("GET", "/v1/orgs")).orgs;
+  async orgs(profile?: string): Promise<OrgView[]> {
+    return (await this.request<{ orgs: OrgView[] }>("GET", `/v1/orgs${profileQuery(profile)}`))
+      .orgs;
   }
   async servers(org: string): Promise<ServerView[]> {
     return (

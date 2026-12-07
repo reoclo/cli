@@ -9,6 +9,7 @@ import { bootstrap, isEnvCredential, requireTenantId, type BootstrapOptions, typ
 import { ApiError } from "../client/errors";
 import { isUuid, resolveServer } from "../client/resolve";
 import type { Me, Server } from "../client/types";
+import { resolveProfileName } from "../config/profile-resolve";
 import { loadConfig } from "../config/store";
 import { ManagerError } from "./manager";
 
@@ -42,9 +43,18 @@ export interface ResolvedServer {
 }
 
 export interface Directory {
-  /** True when a stored profile or an environment credential exists. No network. */
-  signedIn(): Promise<boolean>;
-  orgs(): Promise<OrgView[]>;
+  /**
+   * True when a stored profile or an environment credential exists. No network. With `profile`,
+   * true only when that stored profile has a session: the active profile and the environment do not count.
+   */
+  signedIn(profile?: string): Promise<boolean>;
+  /**
+   * The stored profile the daemon uses when a request names none, or undefined under an environment
+   * credential. No network. Clients pin it so the VPN never moves to another profile.
+   */
+  activeProfile(): Promise<string | undefined>;
+  /** The organizations of `profile`, or of the profile the daemon would otherwise resolve. */
+  orgs(profile?: string): Promise<OrgView[]>;
   servers(org: string): Promise<ServerView[]>;
   /** A live scan of what the server is listening on, the same one `reoclo servers ports` runs. */
   ports(org: string, server: string, profile?: string): Promise<PortView[]>;
@@ -74,16 +84,28 @@ interface PortScan {
 export class ApiDirectory implements Directory {
   constructor(private readonly boot: (o: BootstrapOptions) => Promise<ResolvedContext> = bootstrap) {}
 
-  async signedIn(): Promise<boolean> {
-    if (isEnvCredential()) return true;
+  async signedIn(pinned?: string): Promise<boolean> {
+    if (pinned === undefined && isEnvCredential()) return true;
     const cfg = await loadConfig();
-    const profile = cfg.active_profile ? cfg.profiles[cfg.active_profile] : undefined;
+    const name = pinned ?? cfg.active_profile;
+    const profile = name ? cfg.profiles[name] : undefined;
     return Boolean(profile && (profile.token || profile.token_ref));
   }
 
-  async orgs(): Promise<OrgView[]> {
+  async activeProfile(): Promise<string | undefined> {
+    if (isEnvCredential()) return undefined;
+    const cfg = await loadConfig();
+    const name = resolveProfileName({ envProfile: process.env.REOCLO_PROFILE, activeProfile: cfg.active_profile });
+    return cfg.profiles[name] ? name : undefined;
+  }
+
+  async orgs(profile?: string): Promise<OrgView[]> {
     return this.guard(async () => {
-      const ctx = await this.boot({ orgRequired: false, ignoreProjectOrg: true });
+      const ctx = await this.boot({
+        orgRequired: false,
+        ignoreProjectOrg: true,
+        ...(profile === undefined ? {} : { profile }),
+      });
       const me = await ctx.client.get<Me>("/auth/me");
       return (me.memberships ?? []).map((m) => ({ id: m.tenant_id, slug: m.tenant_slug, name: m.tenant_name }));
     });

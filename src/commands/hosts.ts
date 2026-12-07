@@ -10,6 +10,7 @@ import { realRunner, type CommandRunner } from "../tunnels/command-runner";
 import { loadConfig } from "../tunnels/config";
 import { ControlClient, connectToDaemon, DaemonError, type HostsListing } from "../tunnels/control-client";
 import { hostsHelperAllowed } from "../tunnels/hosts-client";
+import type { HostsStatusView } from "../tunnels/manager";
 import { isValidHostname } from "../tunnels/hosts-block";
 import { globalOutput, printList, printMutation, resolveFormat } from "../ui/output";
 import { UsageError } from "./tunnel-saved";
@@ -107,6 +108,24 @@ async function run(runner: CommandRunner, cmd: string, args: string[]): Promise<
   if (r.code !== 0) throw new Error(`${cmd} ${args[0] ?? ""} exited with code ${r.code}`);
 }
 
+/**
+ * What `hosts setup` writes into the helper's config. The config is replaced as a whole, so a rerun
+ * starts from what the installed helper already has: flags add suffixes and turn the relay on, and
+ * nothing turns them off.
+ */
+export function mergeHostsSetup(
+  installed: HostsStatusView,
+  flags: { allowSuffix?: string[]; port443?: boolean },
+): { allowSuffix: string[]; port443: boolean; relayKept: boolean } {
+  const kept = installed.installed && !installed.error ? installed : undefined;
+  const relayKept = kept?.relay.enabled === true;
+  return {
+    allowSuffix: [...new Set([...(kept?.suffixes ?? []), ...(flags.allowSuffix ?? [])])],
+    port443: relayKept || flags.port443 === true,
+    relayKept,
+  };
+}
+
 /** Install the root helper (asks for sudo). Returns what happened, one line each. */
 export async function installHostsHelper(opts: { allowSuffix?: string[]; port443?: boolean }): Promise<string[]> {
   requireCompiled("hosts setup");
@@ -116,21 +135,24 @@ export async function installHostsHelper(opts: { allowSuffix?: string[]; port443
       "the hosts helper only serves the default config directory, because it writes one block for the whole machine; unset REOCLO_CONFIG_DIR, or pass --no-hosts to tunnel setup",
     );
   }
-  if (opts.port443) await assertPort443Free();
+  const client = await connectToDaemon();
+  const merged = mergeHostsSetup((await client.hosts()).helper, opts);
+  // A relay that is already on answers on 443 itself.
+  if (merged.port443 && !merged.relayKept) await assertPort443Free();
   const { cmd, args } = buildSetupCommand({
     execPath: process.execPath,
     script: process.argv[1],
     uid,
-    allowSuffixes: opts.allowSuffix ?? [],
-    port443: opts.port443 === true,
+    allowSuffixes: merged.allowSuffix,
+    port443: merged.port443,
     relayPort: loadConfig().https_port,
     root: false,
   });
   await run(realRunner, cmd, args);
-  const listing = await (await connectToDaemon()).syncHosts();
+  const listing = await client.syncHosts();
   return [
     helperLine(listing.helper).replace(/^helper: /, ""),
-    ...(opts.port443 ? ["URLs no longer carry a port"] : []),
+    ...(merged.port443 ? ["URLs no longer carry a port"] : []),
   ];
 }
 
@@ -223,6 +245,9 @@ an ordinary user cannot bind port 443. --port-443 makes the helper relay port 44
 to that port. It refuses while another program answers on 443, such as the
 Reoclo dev stack's Caddy for *.reoclo.test, because the relay would capture its
 traffic.
+
+Running it again keeps the suffixes and the port 443 relay the helper already
+has; the flags only add to them. To start from nothing, run reoclo hosts uninstall first.
 
 Examples:
   $ reoclo hosts setup
