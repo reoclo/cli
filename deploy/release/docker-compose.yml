@@ -1,0 +1,27 @@
+# Release publisher for the Reoclo CLI. The LTS deployer's stack cli-release
+# runs `publish` once for every pushed v* tag: unit tests, typecheck, build,
+# macOS signing and notarization, then the Gitea and GitHub releases and the
+# Homebrew tap. The npm packages follow from the GitHub release
+# (.github/workflows/npm-publish.yml). Credentials come from the deployer's
+# cli-release secret project; the tag arrives as REOCLO_COMMIT_REF.
+services:
+  publish:
+    build:
+      context: ../..
+      dockerfile: deploy/release/Dockerfile
+    image: reoclo/cli-release-publisher:latest
+    labels:
+      reoclo.task: "true"
+    restart: "no"
+    environment:
+      CI_COMMIT_TAG: ${REOCLO_COMMIT_REF:?the deployer sets REOCLO_COMMIT_REF to the pushed tag}
+      GITEA_API_URL: https://git.boxpositron.dev/api/v1
+      GITEA_REPO: reoclo/reoclo-cli
+      GITHUB_REPO: reoclo/cli
+      HOMEBREW_TAP_REPO: reoclo/homebrew-tap
+      GITEA_TOKEN: ${GITEA_TOKEN:?GITEA_TOKEN must be set}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?GITHUB_TOKEN must be set}
+      HOMEBREW_TAP_TOKEN: ${HOMEBREW_TAP_TOKEN:-}
+      MACOS_DEVELOPER_ID_P12: ${MACOS_DEVELOPER_ID_P12:?MACOS_DEVELOPER_ID_P12 must be set}
+      MACOS_DEVELOPER_ID_P12_PASSWORD: ${MACOS_DEVELOPER_ID_P12_PASSWORD:?MACOS_DEVELOPER_ID_P12_PASSWORD must be set}
+      ASC_API_KEY_JSON: ${ASC_API_KEY_JSON:?ASC_API_KEY_JSON must be set}
