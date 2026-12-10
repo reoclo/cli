@@ -15,6 +15,19 @@ import { parseEnum } from "../util/parse-flag";
 
 const SERVER_CONTAINER_STATES = ["created", "restarting", "running", "paused", "exited", "dead"];
 
+export interface BuildCleanupResult {
+  build_cleanup_required: boolean;
+  cleanup_queued: boolean;
+}
+
+export function buildCleanupMessage(name: string, res: BuildCleanupResult, force: boolean): string {
+  if (res.cleanup_queued) {
+    return `✓ build cleanup started on ${name}; it takes builds again once the cleanup finishes`;
+  }
+  if (force && !res.build_cleanup_required) return `✓ ${name} marked clean and takes builds again`;
+  return `✓ ${name} needs no build cleanup`;
+}
+
 export function registerServers(program: Command): void {
   const g = program.command("servers").description("manage servers");
 
@@ -86,7 +99,11 @@ export function registerServers(program: Command): void {
           slug: newSlug,
         });
 
-        printMutation(program, updated as unknown as Record<string, unknown>, `✓ slug updated: ${before.slug} → ${updated.slug}`);
+        printMutation(
+          program,
+          updated as unknown as Record<string, unknown>,
+          `✓ slug updated: ${before.slug} → ${updated.slug}`,
+        );
       }),
     { args: [{ slot: 0, resource: "servers" }] },
   );
@@ -255,6 +272,41 @@ export function registerServers(program: Command): void {
         );
         printMutation(program, res, `✓ reboot signaled: ${idOrSlug}`);
         if (res.message) process.stdout.write(`  ${res.message}\n`);
+      }),
+    { args: [{ slot: 0, resource: "servers" }] },
+  );
+
+  withCompletion(
+    g
+      .command("build-cleanup <idOrSlug>")
+      .description(
+        "run the cleanup a build server needs after a lost build, or --force it back into its pool",
+      )
+      .option(
+        "--force",
+        "mark the server clean without cleaning it (only when the cleanup cannot reach it)",
+      )
+      .option("--yes", "skip the confirmation prompt for --force")
+      .action(async (idOrSlug: string, opts: { force?: boolean; yes?: boolean }) => {
+        const ctx = await bootstrap();
+        const tid = await requireTenantId(ctx);
+        const sid = await resolveServer(ctx.client, tid, idOrSlug);
+        const force = opts.force === true;
+        if (force) {
+          await confirmOrExit(
+            `Mark build server '${idOrSlug}' as clean? It takes builds again without removing what the lost build left behind. [y/N] `,
+            opts.yes,
+          );
+        }
+        const res = await ctx.client.post<BuildCleanupResult>(
+          `/tenants/${tid}/servers/${sid}/builder/cleanup`,
+          { force },
+        );
+        printMutation(
+          program,
+          res as unknown as Record<string, unknown>,
+          buildCleanupMessage(idOrSlug, res, force),
+        );
       }),
     { args: [{ slot: 0, resource: "servers" }] },
   );

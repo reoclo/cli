@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
-import { registerServers } from "../../../src/commands/servers";
+import { buildCleanupMessage, registerServers } from "../../../src/commands/servers";
 import { getCompletionSpec, getRequiredCapability } from "../../../src/client/command-meta";
 
 describe("reoclo servers", () => {
@@ -54,7 +54,9 @@ test("servers containers is gated by container:read", () => {
 test("servers set-role takes a server and a role, completing the server", () => {
   const p = new Command();
   registerServers(p);
-  const setRole = p.commands.find((c) => c.name() === "servers")!.commands.find((c) => c.name() === "set-role")!;
+  const setRole = p.commands
+    .find((c) => c.name() === "servers")!
+    .commands.find((c) => c.name() === "set-role")!;
   expect(setRole.usage()).toContain("idOrSlug");
   expect(setRole.usage()).toContain("role");
   expect(getCompletionSpec(setRole)?.args).toEqual([{ slot: 0, resource: "servers" }]);
@@ -63,6 +65,37 @@ test("servers set-role takes a server and a role, completing the server", () => 
 test("servers set-role rejects an unknown role with exit 2 before any request", async () => {
   const p = new Command();
   registerServers(p);
-  const err = await p.parseAsync(["node", "reoclo", "servers", "set-role", "web1", "bogus"]).catch((e: unknown) => e);
+  const err = await p
+    .parseAsync(["node", "reoclo", "servers", "set-role", "web1", "bogus"])
+    .catch((e: unknown) => e);
   expect((err as { exitCode?: number }).exitCode).toBe(2);
+});
+
+describe("servers build-cleanup", () => {
+  function cleanup(): Command {
+    const p = new Command();
+    registerServers(p);
+    return p.commands
+      .find((c) => c.name() === "servers")!
+      .commands.find((c) => c.name() === "build-cleanup")!;
+  }
+
+  test("takes a server, completes server names, and offers --force and --yes", () => {
+    const cmd = cleanup();
+    expect(cmd.usage()).toContain("idOrSlug");
+    expect(cmd.options.map((o) => o.long)).toEqual(["--force", "--yes"]);
+    expect(getCompletionSpec(cmd)!.args).toEqual([{ slot: 0, resource: "servers" }]);
+  });
+
+  test("says what happened for each API answer", () => {
+    expect(
+      buildCleanupMessage("b1", { build_cleanup_required: true, cleanup_queued: true }, false),
+    ).toContain("build cleanup started on b1");
+    expect(
+      buildCleanupMessage("b1", { build_cleanup_required: false, cleanup_queued: false }, true),
+    ).toBe("✓ b1 marked clean and takes builds again");
+    expect(
+      buildCleanupMessage("b1", { build_cleanup_required: false, cleanup_queued: false }, false),
+    ).toBe("✓ b1 needs no build cleanup");
+  });
 });
