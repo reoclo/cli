@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { bootstrap } from "../client/bootstrap";
 import { globalOutput, printObject, resolveFormat } from "../ui/output";
 import { requireCapability, withCompletion } from "../client/command-meta";
-import { detectCiContext } from "../ci/context";
+import { GITLAB_JOB_TOKEN_USERNAME, detectCiContext } from "../ci/context";
 import { execOnServer, requireAutomationKey, requireServerUuid } from "../ci/automation-client";
 
 const SAFE_ARG_RE = /^[A-Za-z0-9._/@+-]+$/;
@@ -30,12 +30,18 @@ export function shellQuote(value: string): string {
 }
 
 /** Build a git clone URL, deriving the host from CI context. Empty serverUrl
- *  defaults to github.com. With a token, embeds it as x-access-token. */
-export function buildCloneUrl(serverUrl: string, repository: string, token: string): string {
+ *  defaults to github.com. With a token, embeds it as `username:token`
+ *  (x-access-token unless the host needs another, as GitLab's job token does). */
+export function buildCloneUrl(
+  serverUrl: string,
+  repository: string,
+  token: string,
+  username = "x-access-token",
+): string {
   const base = (serverUrl || "https://github.com").replace(/\/$/, "");
   if (!token) return `${base}/${repository}.git`;
   const host = base.replace(/^https?:\/\//, "");
-  return `https://x-access-token:${token}@${host}/${repository}.git`;
+  return `https://${username}:${token}@${host}/${repository}.git`;
 }
 
 /** Flags for the `git fetch` of the requested ref: shallow depth, tags policy,
@@ -66,7 +72,14 @@ export function registerCheckout(program: Command): void {
     .option("--repository <owner/repo>", "repository to checkout (defaults to CI context)")
     .option("--ref <ref>", "branch, tag, or SHA (defaults to CI commit SHA)")
     .option("--path <dir>", "directory on the server to checkout into", "/opt/deploy/workspace")
-    .option("--token <token>", "token for repo access (defaults to $GITHUB_TOKEN)")
+    .option(
+      "--token <token>",
+      "token for repo access (defaults to $GITHUB_TOKEN, or $CI_JOB_TOKEN in GitLab CI)",
+    )
+    .option(
+      "--git-username <name>",
+      "git username sent with the token (default x-access-token, gitlab-ci-token for a job token)",
+    )
     .option("--clean", "remove the target directory before fetching", true)
     .option("--no-clean", "fetch into the existing directory instead of removing it")
     .option("--depth <n>", "fetch depth for the ref (0 for full history)", "1")
@@ -95,6 +108,7 @@ export function registerCheckout(program: Command): void {
           ref?: string;
           path?: string;
           token?: string;
+          gitUsername?: string;
           clean?: boolean;
           depth?: string;
           fetchTags?: boolean;
@@ -122,7 +136,11 @@ export function registerCheckout(program: Command): void {
         assertSafeArg(repository, "repository");
         assertSafeArg(ref, "ref");
 
-        const token = opts.token ?? process.env.GITHUB_TOKEN ?? "";
+        const token = opts.token ?? process.env.GITHUB_TOKEN ?? ci.jobToken ?? "";
+        const gitUsername =
+          opts.gitUsername ??
+          (token !== "" && token === ci.jobToken ? GITLAB_JOB_TOKEN_USERNAME : "x-access-token");
+        assertSafeArg(gitUsername, "git-username");
         const targetPath = opts.path ?? "/opt/deploy/workspace";
         assertSafeArg(targetPath, "path");
 
@@ -145,7 +163,7 @@ export function registerCheckout(program: Command): void {
             throw exitErr(`--github-server-url is not a valid URL: "${opts.githubServerUrl}"`, 2);
           }
         }
-        const authedUrl = buildCloneUrl(serverUrl, repository, token);
+        const authedUrl = buildCloneUrl(serverUrl, repository, token, gitUsername);
         const bareUrl = buildCloneUrl(serverUrl, repository, "");
 
         const run = async (command: string, timeoutSeconds: number) => {
