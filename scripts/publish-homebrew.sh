@@ -6,7 +6,7 @@
 # Formula/reoclo.rb on the tap repo and pushes.
 #
 # Required env:
-#   CI_COMMIT_TAG        — release tag, e.g. v0.34.0 (set by Woodpecker on tag events)
+#   CI_COMMIT_TAG        — release tag, e.g. v0.34.0 (set by the cli-release publisher)
 #   HOMEBREW_TAP_TOKEN   — GitHub PAT with contents:write on HOMEBREW_TAP_REPO
 #
 # Optional env (with defaults):
@@ -41,7 +41,7 @@ SUMS="dist/SHA256SUMS"
 
 if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
   echo "==> Homebrew publish: HOMEBREW_TAP_TOKEN not set — skipping."
-  echo "    Add the secret in Woodpecker to enable tap updates."
+  echo "    Add it to the deployer's cli-release secret project to enable tap updates."
   exit 0
 fi
 

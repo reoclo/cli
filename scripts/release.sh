@@ -6,12 +6,12 @@
 #   - GitHub (github.com/reoclo/cli)
 #
 # Required env:
-#   CI_COMMIT_TAG    — set by Woodpecker on tag events (e.g. v0.19.0)
+#   CI_COMMIT_TAG    — the pushed tag (e.g. v0.19.0), set by the cli-release publisher (deploy/release/docker-compose.yml)
 #   GITEA_API_URL    — e.g. https://git.boxpositron.dev/api/v1
 #   GITEA_REPO       — e.g. reoclo/reoclo-cli
 #   GITHUB_REPO      — e.g. reoclo/cli
-#   GITEA_TOKEN      — Woodpecker secret: gitea_release_token
-#   GITHUB_TOKEN     — Woodpecker secret: github_release_token
+#   GITEA_TOKEN      — Gitea release token, from the deployer's cli-release secret project
+#   GITHUB_TOKEN     — GitHub release token, from the deployer's cli-release secret project
 #
 # Pre-built artifacts expected at:
 #   dist/SHA256SUMS

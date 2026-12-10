@@ -2,7 +2,7 @@
 # Signs and notarizes the macOS release binaries with rcodesign, which runs on the Linux
 # release image. Never print the signing environment.
 #
-# Required env (Woodpecker secrets, tag events only):
+# Required env (from the deployer's cli-release secret project, releases only):
 #   MACOS_DEVELOPER_ID_P12          base64 .p12 with only the Developer ID Application certificate
 #                                   and its key; rcodesign signs with an intermediate if one is
 #                                   bundled, and adds Apple's chain itself
