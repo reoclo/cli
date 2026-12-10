@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes the release for CI_COMMIT_TAG (deploy/release/docker-compose.yml).
-# The same gate and publish steps the Woodpecker release step ran.
+# Tests, build, signing and publishing for one release.
 set -euo pipefail
 
 step() { printf '\n==> %s\n' "$*"; }
