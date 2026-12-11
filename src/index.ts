@@ -37,6 +37,7 @@ import { registerVpn } from "./commands/vpn";
 import { isHostsdInvocation, runHostsdEntry } from "./hostsd/entry";
 import { registerAlerts } from "./commands/alerts";
 import { registerFindings } from "./commands/findings";
+import { registerSecurity } from "./commands/security";
 import { registerChannels } from "./commands/channels";
 import { registerAudit } from "./commands/audit";
 import { registerDashboard } from "./commands/dashboard";
@@ -143,6 +144,7 @@ if (import.meta.main) {
   registerVpn(program);
   registerAlerts(program);
   registerFindings(program);
+  registerSecurity(program);
   registerChannels(program);
   registerAudit(program);
   registerDashboard(program);
