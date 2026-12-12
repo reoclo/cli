@@ -1,0 +1,36 @@
+# Every pull request into main bumps package.json (REO-85), so a release tag never holds
+# different code than main. [no-release] in a commit message skips it for docs-only
+# changes; scripts/release.sh's tag guard is the backstop.
+# Pull requests only: a push or a manual run has no base commit to compare with.
+version: 1
+pool: ci
+on:
+  pull_request:
+    branches: [main]
+  manual: false
+jobs:
+  version-bump:
+    image: node:22.24.0-bookworm
+    timeout_minutes: 10
+    steps:
+      - name: Check the version moved
+        run: |
+          if [ -z "${REOCLO_BASE_SHA:-}" ]; then
+            echo "ERROR: REOCLO_BASE_SHA is not set, so the version cannot be compared with the base." >&2
+            exit 1
+          fi
+          git config --global --add safe.directory "$PWD"
+          read_version='const v = JSON.parse(require("fs").readFileSync(0, "utf8")).version; if (typeof v !== "string") process.exit(1); console.log(v)'
+          base_json="$(git show "$REOCLO_BASE_SHA:package.json")"
+          base="$(printf '%s' "$base_json" | node -e "$read_version")"
+          new="$(node -e "$read_version" < package.json)"
+          messages="$(git log --format=%B "$REOCLO_BASE_SHA..HEAD")"
+          echo "package.json version: PR head $new, base $base"
+          if printf '%s\n' "$messages" | grep -qiE '\[(no-release|skip-version)\]'; then
+            echo "Skipped via [no-release]"
+          elif [ "$new" = "$base" ]; then
+            echo "ERROR: package.json version is unchanged from the base ($base). Bump it (fix: patch, feat: minor), or add [no-release] to a commit message for a non-releasing change." >&2
+            exit 1
+          else
+            echo "OK ($base -> $new)"
+          fi
