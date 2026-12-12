@@ -359,7 +359,14 @@ test("defaultStreamsUrl maps prod api → streams.reoclo.com", () => {
   expect(defaultStreamsUrl("https://api.reoclo.com/")).toBe("https://streams.reoclo.com");
 });
 
-test("defaultStreamsUrl falls through to the api host for dev/staging/localhost", () => {
+test("defaultStreamsUrl maps the staging api → streams.reoclo.dev", () => {
+  expect(defaultStreamsUrl("https://api.reoclo.dev")).toBe("https://streams.reoclo.dev");
+  expect(defaultStreamsUrl("https://api.reoclo.dev/")).toBe("https://streams.reoclo.dev");
+});
+
+test("defaultStreamsUrl falls through to the api host for local dev, localhost and self-hosted", () => {
+  expect(defaultStreamsUrl("https://api.reoclo.test")).toBe("https://api.reoclo.test");
+  expect(defaultStreamsUrl("https://api.example.com")).toBe("https://api.example.com");
   expect(defaultStreamsUrl("http://localhost:8000")).toBe("http://localhost:8000");
   expect(defaultStreamsUrl("https://api.staging.reoclo.com")).toBe(
     "https://api.staging.reoclo.com",
