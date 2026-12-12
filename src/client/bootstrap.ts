@@ -91,15 +91,21 @@ export interface ResolvedContext {
 const PROD_API_URL = canonicalApiUrl();
 const PROD_STREAMS_URL = canonicalStreamsUrl();
 
+// Reoclo's hosted environments (production and staging) each serve a streams
+// host that bypasses Cloudflare beside their API host.
+const HOSTED_ROOTS = ["reoclo.com", "reoclo.dev"] as const;
+
 /**
- * Derive a default streams URL from the API URL. Production API gets the
- * dedicated CF-bypass host; everything else (dev, staging, localhost,
- * custom) gets the API host itself so a single backend serves both.
+ * Derive a default streams URL from the API URL. A hosted Reoclo API
+ * (`api.reoclo.com`, `api.reoclo.dev`) gets its environment's CF-bypass host;
+ * everything else (local dev, localhost, self-hosted) gets the API host itself
+ * so a single backend serves both.
  */
 export function defaultStreamsUrl(apiUrl: string): string {
   const trimmed = apiUrl.replace(/\/$/, "");
   if (trimmed === PROD_API_URL) return PROD_STREAMS_URL;
-  return trimmed;
+  const hosted = HOSTED_ROOTS.find((root) => trimmed === `https://api.${root}`);
+  return hosted === undefined ? trimmed : `https://streams.${hosted}`;
 }
 
 /** A saved profile's access token, read from where its login stored it. */
