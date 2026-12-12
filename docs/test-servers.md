@@ -1,6 +1,6 @@
 # Run tests on test servers
 
-Test servers run the tests declared in your repository (`ci/reoclo/tests/<name>.yml`) on machines Reoclo creates in your own AWS or Hetzner account. They are enabled per organization.
+Test servers run the tests declared in your repository (`ci/reoclo/tests/<name>.yml`) on machines Reoclo creates in your own AWS or Hetzner account, or on servers you already registered. They are enabled per organization.
 
 ```bash
 # A pool: where and how machines are created (--secret values are write-only)
@@ -36,3 +36,15 @@ reoclo tests rerun 12
   env:
     REOCLO_MACHINE_TOKEN: ${{ secrets.REOCLO_MACHINE_TOKEN }}
 ```
+
+## Always-on pools
+
+An ephemeral pool (the default) creates a machine for each job. An always-on pool runs jobs on servers you already registered, one job per server at a time. It takes no cloud credential, location, machine type or budget, so `create` refuses those flags when `--mode always-on` is set, and refuses `--server` for an ephemeral pool.
+
+```bash
+reoclo test-pools create --name Fleet --mode always-on --server build-1 --server build-2
+reoclo test-pools edit fleet --server build-2 --server build-3
+reoclo test-pools get fleet
+```
+
+A pool holds 1 to 50 servers, each given by slug or id. Every server needs the build or both role and a runner connection (see [build servers](build-servers.md)). A server belongs to one test pool and never to a build pool. `edit --server` replaces the whole list. A pool's mode is set when it is created and cannot change. `get` lists the servers and how many are busy, and `ls` shows the mode of every pool.

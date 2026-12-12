@@ -85,6 +85,81 @@ test("test-pools edit patches only what changed and unsets by key", async () => 
   });
 });
 
+const S1 = "aaaaaaaa-0000-4000-8000-000000000001";
+const S2 = "aaaaaaaa-0000-4000-8000-000000000002";
+const S3 = "aaaaaaaa-0000-4000-8000-000000000003";
+const AO = "99999999-9999-4999-8999-999999999999";
+const alwaysOn = {
+  id: AO, name: "Fleet", slug: "fleet", mode: "persistent", server_ids: [S1, S2], provider: null, cloud_credential_id: null, location: null, server_type: null,
+  fallback_server_types: [], arch: "amd64", market: "on_demand", image: null, stock_image: "ubuntu-24.04", volume_gb: 50, max_machines: 2, live_machines: 1,
+  monthly_budget_cents: null, budget_currency: "EUR", month_cost_cents: null, variables: [], registry_credential_ids: [], storage: null,
+};
+const fleetRoutes: Routes = {
+  ...poolRoutes,
+  [`GET /tenants/${T}/test-pools`]: { items: [pool, alwaysOn], total: 2, skip: 0, limit: 100 },
+  [`GET /tenants/${T}/test-pools/${AO}`]: alwaysOn,
+  [`GET /tenants/${T}/servers/`]: [{ id: S1, slug: "build-1", name: "Build 1" }, { id: S2, slug: "build-2", name: null }, { id: S3, slug: "build-3", name: "Build 3" }],
+};
+
+test("test-pools create --mode always-on sends the server ids and no cloud fields, resolving slugs and dropping repeats", async () => {
+  const fake = serve({ ...fleetRoutes, [`POST /tenants/${T}/test-pools`]: (req) => ({ ...alwaysOn, ...(req.body as object) }) });
+  const r = await cli(["test-pools", "create", "--name", "Fleet", "--mode", "always-on", "--server", "build-1", "--server", S2, "--server", "build-1", "--var", "A=1"]);
+  expect(r.code).toBe(0);
+  expect(fake.calls("POST", `/tenants/${T}/test-pools`)[0]?.body).toEqual({
+    name: "Fleet",
+    mode: "persistent",
+    server_ids: [S1, S2],
+    variables: [{ key: "A", value: "1", secret: false }],
+  });
+});
+
+test("test-pools create with refused flags never reaches the API", async () => {
+  const fake = serve(fleetRoutes);
+  const r = await cli(["test-pools", "create", "--name", "Fleet", "--mode", "always-on", "--server", "build-1", "--location", "fsn1"]);
+  expect(r.code).toBe(2);
+  expect(fake.requests).toHaveLength(0);
+});
+
+test("test-pools edit --server replaces an always-on pool's servers", async () => {
+  const fake = serve({ ...fleetRoutes, [`PATCH /tenants/${T}/test-pools/${AO}`]: alwaysOn });
+  const r = await cli(["test-pools", "edit", "fleet", "--server", "build-2", "--server", "build-3"]);
+  expect(r.code).toBe(0);
+  expect(fake.calls("PATCH", `/tenants/${T}/test-pools/${AO}`)[0]?.body).toEqual({ server_ids: [S2, S3] });
+});
+
+test("test-pools edit refuses --server on an ephemeral pool and cloud flags on an always-on one", async () => {
+  const fake = serve({ ...fleetRoutes, [`PATCH /tenants/${T}/test-pools/${POOL}`]: pool, [`PATCH /tenants/${T}/test-pools/${AO}`]: alwaysOn });
+  const ephemeral = await cli(["test-pools", "edit", "ci", "--server", "build-1"]);
+  expect(ephemeral.code).toBe(2);
+  expect(ephemeral.err).toContain("--server is for always-on pools; this pool is ephemeral");
+  const persistent = await cli(["test-pools", "edit", "fleet", "--max-machines", "3"]);
+  expect(persistent.code).toBe(2);
+  expect(persistent.err).toContain("--max-machines: an always-on pool runs jobs on your own servers");
+  expect(fake.requests.filter((r) => r.method === "PATCH")).toHaveLength(0);
+});
+
+test("test-pools ls shows the mode, and get names the servers instead of the cloud settings", async () => {
+  serve(fleetRoutes);
+  const ls = (await cli(["-o", "text", "test-pools", "ls"])).out;
+  expect(ls).toMatch(/^SLUG\s+NAME\s+MODE\s+PROVIDER/m);
+  expect(ls).toMatch(/^ci\s+CI\s+ephemeral\s+hetzner/m);
+  expect(ls).toMatch(/^fleet\s+Fleet\s+always-on\s+-\s+-\s+1\/2\s+-/m);
+  const get = (await cli(["-o", "text", "test-pools", "get", "fleet"])).out;
+  expect(get).toMatch(/mode\s+always-on/);
+  expect(get).toMatch(/servers\s+build-1, build-2/);
+  expect(get).toMatch(/busy\s+1 of 2/);
+  for (const gone of ["provider", "server_type", "location", "monthly_budget_cents", "volume_gb"]) expect(get).not.toContain(gone);
+});
+
+test("test-pools ls and get carry the API fields unchanged in json and yaml", async () => {
+  serve(fleetRoutes);
+  const rows = (await cli(["-o", "json", "test-pools", "ls"])).out.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+  expect(rows[1]).toMatchObject({ mode: "persistent", server_ids: [S1, S2], provider: null, server_type: null, live_machines: 1 });
+  expect(JSON.parse((await cli(["-o", "json", "test-pools", "get", "fleet"])).out)).toEqual(alwaysOn);
+  const yaml = (await cli(["-o", "yaml", "test-pools", "get", "fleet"])).out;
+  expect(load(yaml)).toMatchObject({ mode: "persistent", server_ids: [S1, S2], provider: null, server_type: null, live_machines: 1, max_machines: 2 });
+});
+
 const GHCR = "77777777-7777-7777-7777-777777777777";
 const HUB = "88888888-8888-8888-8888-888888888888";
 const registryRoutes: Routes = { [`GET /tenants/${T}/registry-credentials`]: [{ id: GHCR, name: "ghcr" }, { id: HUB, name: "hub" }] };

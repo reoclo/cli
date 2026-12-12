@@ -70,7 +70,7 @@ export async function resolveBuildPool(
   throw e;
 }
 
-async function resolveServerIds(
+export async function resolveServerIds(
   client: HttpClient,
   tenantId: string,
   refs: string[],
