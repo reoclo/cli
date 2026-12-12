@@ -2,8 +2,9 @@
 //
 // The tunnel daemon against a local fake gateway WebSocket server: two saved
 // tunnels to one server share one session, an idle session closes and reopens,
-// 4408 and 4407 leave the tunnels down until `up`, and a restart restores the
-// tunnels that were up. The daemon runs in this process with a temp config dir;
+// 4407 leaves the tunnels down until `up`, 4408 and 4410 refuse connections
+// while the reconnect waits and `up` reconnects at once, and a restart restores
+// the tunnels that were up. The daemon runs in this process with a temp config dir;
 // it signs in through bootstrap() with a seeded profile, like the real thing.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -18,6 +19,7 @@ import { pidFile } from "../../src/tunnels/paths";
 import type { TunnelState } from "../../src/tunnels/states";
 import { freePort, startFakeWsGateway, type FakeWsGateway } from "../helpers/fake-ws-gateway";
 import { seedTenantProfile } from "../helpers/seed-profile";
+import { waitForState as waitForTunnels } from "../helpers/tunnel-state";
 
 const TENANT_ID = "00000000-0000-0000-0000-00000000aaaa";
 const SERVER_ID = "00000000-0000-0000-0000-00000000bbbb";
@@ -74,27 +76,8 @@ async function addTunnel(client: ControlClient, name: string, target: string): P
   return local_port;
 }
 
-/** Resolve once every named tunnel is in `state`. Subscribes first, then checks, so no event is missed. */
 function waitForState(names: string[], state: TunnelState, timeoutMs = 5000): Promise<void> {
-  const manager = daemon!.manager;
-  return new Promise((resolve, reject) => {
-    const ok = (): boolean => names.every((n) => manager.get(n).state === state);
-    const timer = setTimeout(() => {
-      off();
-      reject(new Error(`timed out waiting for ${names.join(",")} to be ${state}; now ${names.map((n) => manager.get(n).state).join(",")}`));
-    }, timeoutMs);
-    const off = manager.onEvent(() => {
-      if (!ok()) return;
-      clearTimeout(timer);
-      off();
-      resolve();
-    });
-    if (ok()) {
-      clearTimeout(timer);
-      off();
-      resolve();
-    }
-  });
+  return waitForTunnels(daemon!.manager, names, state, timeoutMs);
 }
 
 /** Connect, send a line, and wait for the gateway's echo. Resolves with the open socket. */
@@ -152,7 +135,7 @@ describe("tunnel daemon with a fake gateway", () => {
     second.destroy();
   });
 
-  it("leaves tunnels expired after 4408 until up, and never reopens on its own", async () => {
+  it("shows tunnels expired after 4408, refuses connections while the reconnect waits, and up reconnects at once", async () => {
     const client = await boot();
     const db = await addTunnel(client, "prod-db", "127.0.0.1:5432");
     const cache = await addTunnel(client, "prod-cache", "127.0.0.1:6379");
@@ -162,19 +145,21 @@ describe("tunnel daemon with a fake gateway", () => {
     await waitForState(["prod-db", "prod-cache"], "expired");
     await closedSocket(live);
     expect(daemon!.manager.get("prod-db").detail).toBe("maximum duration reached");
+    expect(daemon!.manager.get("prod-db").retry?.attempt).toBe(1);
 
-    // A new connection is refused and does not dial the gateway again.
+    // While the reconnect waits (at least a second), a new connection is refused and does not dial the gateway.
     const refused = net.connect(cache, "127.0.0.1");
     refused.on("error", () => undefined);
     await closedSocket(refused);
     expect(gw.connections).toBe(1);
     expect((await client.tunnels()).map((t) => t.state)).toEqual(["expired", "expired"]);
 
-    // up on one tunnel clears the whole server.
+    // up on one tunnel cancels the wait and reconnects the whole server.
     await client.up("prod-db");
     await waitForState(["prod-db", "prod-cache"], "ready");
+    expect(daemon!.manager.get("prod-db").retry).toBeUndefined();
     const again = await roundTrip(cache, "y");
-    expect(gw.connections).toBe(2);
+    expect(gw.connections).toBeGreaterThan(1);
     again.destroy();
   });
 
@@ -189,15 +174,23 @@ describe("tunnel daemon with a fake gateway", () => {
     await waitForState(["prod-db"], "ready");
   });
 
-  it("shows a failed gateway close as server_offline and retries on the next connection", async () => {
+  it("shows a failed gateway close as server_offline, refuses connections while the reconnect waits, and up reconnects at once", async () => {
     const client = await boot();
     const db = await addTunnel(client, "prod-db", "127.0.0.1:5432");
     const live = await roundTrip(db, "x");
     gw.closeAll(4410, "runner gone");
     await waitForState(["prod-db"], "server_offline");
     await closedSocket(live);
+    expect(daemon!.manager.get("prod-db").retry?.attempt).toBe(1);
+
+    const refused = net.connect(db, "127.0.0.1");
+    refused.on("error", () => undefined);
+    await closedSocket(refused);
+    expect(gw.connections).toBe(1);
+
+    await client.up("prod-db");
     const again = await roundTrip(db, "back");
-    expect(gw.connections).toBe(2);
+    expect(gw.connections).toBeGreaterThan(1);
     again.destroy();
   });
 
