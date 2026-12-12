@@ -37,3 +37,23 @@ reoclo traffic watch --domain app.example.com --interval 5
 ```
 
 The same data is available to agents through the `get_traffic_summary` and `list_traffic_routes` MCP tools.
+
+## Security
+
+`reoclo security` reads what intrusion detection found on the organization's servers. It needs runner 1.61.0 or later and the intrusion detection feature on the organization's plan. `--server` takes a slug, name or id, and `-o json` prints the API body unchanged.
+
+```bash
+# Each server's monitoring coverage, with its open alerts and findings
+reoclo security overview
+
+# Open security alerts; --all adds acknowledged and resolved ones
+reoclo security alerts --server lb-1
+
+# Events newest first, each with its outcome: alerted, attributed, baselined or recorded
+reoclo security events --kind ssh_login --since 24h
+
+# Dangerous configuration, such as a privileged container or a sudo rule that amounts to root
+reoclo security findings --severity high
+```
+
+Security alerts are ordinary alerts, so `reoclo alerts ack <id>` and `reoclo alerts resolve <id>` act on them. Agents read the same data through the `get_security_overview`, `list_security_alerts`, `list_security_events` and `list_security_findings` MCP tools.

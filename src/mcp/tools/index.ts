@@ -18,6 +18,7 @@ import { registerOtherTools } from "./other";
 import { registerRuntimeTools } from "./runtime";
 import { registerScheduledOperationTools } from "./scheduled-operations";
 import { registerSecretProjectTools } from "./secrets";
+import { registerSecurityTools } from "./security";
 import { registerServerTools } from "./servers";
 import { registerStatusPageTools } from "./status-pages";
 import { registerTestingTools } from "./testing";
@@ -38,6 +39,7 @@ export function registerAllTools(server: McpServer, ctx: McpRegistrationContext)
   registerGroupTools(server, ctx);
   registerLogTools(server, ctx);
   registerFindingTools(server, ctx);
+  registerSecurityTools(server, ctx);
   registerDomainTools(server, ctx);
   registerGitProviderTools(server, ctx);
   registerMonitorTools(server, ctx);
