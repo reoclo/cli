@@ -40,6 +40,13 @@ describe("command surface", () => {
     for (const flag of ["--slug", "--provider"]) expect(longs(sub("test-pools", "create"))).toContain(flag);
   });
 
+  test("pool create takes the mode and servers, edit takes the servers and hides --mode", () => {
+    for (const flag of ["--mode", "--server"]) expect(longs(sub("test-pools", "create"))).toContain(flag);
+    expect(longs(sub("test-pools", "edit"))).toContain("--server");
+    const mode = sub("test-pools", "edit")?.options.find((o) => o.long === "--mode");
+    expect(mode?.hidden).toBe(true);
+  });
+
   test("run takes the ref, sha and wait flags, and logs takes job and follow", () => {
     for (const flag of ["--repo", "--ref", "--sha", "--input", "--wait"]) expect(longs(sub("tests", "run"))).toContain(flag);
     for (const flag of ["--job", "--follow"]) expect(longs(sub("tests", "logs"))).toContain(flag);
@@ -84,6 +91,50 @@ describe("usage errors exit 2 before any request", () => {
     expect((await failure(["test-pools", "edit", "ci", "--no-storage", "--storage-bucket", "b"])).message).toBe(
       "--no-storage cannot be combined with the other storage options",
     );
+  });
+});
+
+describe("always-on pool flags exit 2 before any request", () => {
+  const always = ["test-pools", "create", "--name", "p", "--mode", "always-on"];
+
+  test("an always-on pool needs a server, and no more than 50", async () => {
+    const none = await failure(always);
+    expect(none.exitCode).toBe(2);
+    expect(none.message).toBe("at least one --server is required for an always-on pool");
+    const many = await failure([...always, ...Array.from({ length: 51 }, (_, i) => ["--server", `s${i}`]).flat()]);
+    expect(many.message).toBe("at most 50 --server values");
+  });
+
+  test("persistent is the API's word for always-on and takes the same rules", async () => {
+    expect((await failure(["test-pools", "create", "--name", "p", "--mode", "persistent"])).message).toBe(
+      "at least one --server is required for an always-on pool",
+    );
+  });
+
+  test("cloud settings and a budget are refused, each flag named", async () => {
+    const refused = await failure([...always, "--server", "build-1", "--credential", "c", "--location", "fsn1", "--budget", "5", "--fallback-type", "cx23"]);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.message).toBe(
+      "--credential, --location, --fallback-type, --budget: an always-on pool runs jobs on your own servers and takes no cloud settings or budget",
+    );
+    expect((await failure([...always, "--server", "build-1", "--provider", "aws"])).message).toContain("--provider:");
+  });
+
+  test("an ephemeral pool refuses --server, whether the mode is implied or given", async () => {
+    const base = ["test-pools", "create", "--name", "p", "--credential", "c", "--location", "fsn1", "--server-type", "cx23", "--server", "build-1"];
+    const message = "--server is for always-on pools; an ephemeral pool creates its machines on demand";
+    expect((await failure(base)).message).toBe(message);
+    expect((await failure([...base, "--mode", "ephemeral"])).message).toBe(message);
+  });
+
+  test("an unknown mode is a usage error", async () => {
+    expect((await failure(["test-pools", "create", "--name", "p", "--mode", "sleepy"])).exitCode).toBe(2);
+  });
+
+  test("edit cannot change the mode", async () => {
+    const error = await failure(["test-pools", "edit", "ci", "--mode", "always-on"]);
+    expect(error.exitCode).toBe(2);
+    expect(error.message).toBe("a pool's mode is set when it is created and cannot change; create a new pool instead");
   });
 });
 

@@ -35,10 +35,15 @@ export interface TestPool {
   id: string;
   name: string;
   slug: string;
-  provider: string;
-  cloud_credential_id: string;
-  location: string;
-  server_type: string;
+  /** `ephemeral` (the default when absent) or `persistent`, shown as Always-on. */
+  mode?: string;
+  /** Always-on pools only: the registered servers that run the jobs. */
+  server_ids?: string[];
+  /** The cloud fields are null on an always-on pool. */
+  provider: string | null;
+  cloud_credential_id: string | null;
+  location: string | null;
+  server_type: string | null;
   fallback_server_types: string[];
   arch: string;
   market?: string;
