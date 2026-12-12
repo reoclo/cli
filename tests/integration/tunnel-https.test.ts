@@ -20,6 +20,7 @@ import { HostsError, type HelperStatus, type HostsSink } from "../../src/tunnels
 import { caCertFile, caDir, tunnelsFile } from "../../src/tunnels/paths";
 import { freePort, startFakeWsGateway, type FakeWsGateway } from "../helpers/fake-ws-gateway";
 import { seedTenantProfile } from "../helpers/seed-profile";
+import { waitForState } from "../helpers/tunnel-state";
 
 const TENANT_ID = "00000000-0000-0000-0000-00000000aaaa";
 const SERVER_ID = "00000000-0000-0000-0000-00000000bbbb";
@@ -245,7 +246,7 @@ describe("a saved https tunnel", () => {
 });
 
 describe("the https listener", () => {
-  it("shows every https tunnel as failed with the reason when the port is taken, and recovers on up", async () => {
+  it("shows every https tunnel as failed with the reason when the port is taken, and recovers after up", async () => {
     const taken = net.createServer();
     await new Promise<void>((r) => taken.listen(httpsPort, "127.0.0.1", () => r()));
     const client = await boot({ http: true });
@@ -255,9 +256,10 @@ describe("the https listener", () => {
     expect((await client.status()).https).toMatchObject({ port: httpsPort, listening: false });
     expect((await client.status()).https?.error).toMatch(/already in use/);
 
+    // up rebinds the listener and, as for any tunnel recovering from a failure, reconnects first.
     await new Promise<void>((r) => taken.close(() => r()));
-    const up = await client.up("grafana");
-    expect(up.state).toBe("ready");
+    await client.up("grafana");
+    await waitForState(daemon!.manager, ["grafana"], "ready");
     expect((await client.status()).https).toMatchObject({ listening: true });
   });
 
