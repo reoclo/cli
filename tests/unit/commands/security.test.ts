@@ -14,13 +14,13 @@ function sub(name: string): Command {
 }
 
 describe("reoclo security", () => {
-  test("registers overview, alerts, events and findings", () => {
+  test("registers overview, alerts, events, findings, incidents and incident", () => {
     const names = securityCmd().commands.map((c) => c.name()).sort();
-    expect(names).toEqual(["alerts", "events", "findings", "overview"]);
+    expect(names).toEqual(["alerts", "events", "findings", "incident", "incidents", "overview"]);
   });
 
   test("every command needs security:read", () => {
-    for (const name of ["overview", "alerts", "events", "findings"]) {
+    for (const name of ["overview", "alerts", "events", "findings", "incidents", "incident"]) {
       expect(getRequiredCapability(sub(name))).toBe("security:read");
     }
   });

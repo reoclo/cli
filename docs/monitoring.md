@@ -54,6 +54,19 @@ reoclo security events --kind ssh_login --since 24h
 
 # Dangerous configuration, such as a privileged container or a sudo rule that amounts to root
 reoclo security findings --severity high
+
+# Incidents: alerts that share an SSH key, address, file hash or behaviour across servers.
+# Open ones by default; --all adds resolved ones
+reoclo security incidents
+
+# One incident with its servers and keys, and the alerts that make it up
+reoclo security incident <id>
+
+# Its timeline in time order, or the report as Markdown or JSON
+reoclo security incident <id> --timeline
+reoclo security incident <id> --report markdown --out incident.md
 ```
 
-Security alerts are ordinary alerts, so `reoclo alerts ack <id>` and `reoclo alerts resolve <id>` act on them. Agents read the same data through the `get_security_overview`, `list_security_alerts`, `list_security_events` and `list_security_findings` MCP tools.
+`--report` prints the report unless `--out <file>` names a file, and it cannot be combined with `--timeline`. Both incident commands also take `--json`, the same as `-o json`.
+
+Security alerts are ordinary alerts, so `reoclo alerts ack <id>` and `reoclo alerts resolve <id>` act on them. Agents read the same data through the `get_security_overview`, `list_security_alerts`, `list_security_events`, `list_security_findings`, `list_security_incidents` and `get_security_incident` MCP tools. The last one returns the incident with its timeline.

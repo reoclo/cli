@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import { NotFoundError } from "../../../src/client/errors";
 import { registerSecurityTools } from "../../../src/mcp/tools/security";
 import type { McpRegistrationContext, OrgScope } from "../../../src/mcp/tools/context";
 
@@ -9,7 +10,10 @@ type Registered = {
   cb: (args: Record<string, unknown>) => Promise<unknown>;
 };
 
-function harness(): { registry: Registered[]; gets: string[] } {
+function harness(respond: (path: string) => unknown = () => ({ items: [], next_cursor: null })): {
+  registry: Registered[];
+  gets: string[];
+} {
   const registry: Registered[] = [];
   const server = {
     tool(name: string, ...rest: unknown[]) {
@@ -24,7 +28,7 @@ function harness(): { registry: Registered[]; gets: string[] } {
   const client = {
     get: (path: string) => {
       gets.push(path);
-      return Promise.resolve({ items: [], next_cursor: null });
+      return Promise.resolve(respond(path));
     },
   } as unknown as McpRegistrationContext["client"];
   const ctx: McpRegistrationContext = {
@@ -42,13 +46,15 @@ function tool(registry: Registered[], name: string): Registered {
   return found;
 }
 
-test("registers the four read-only security tools, each taking organization", () => {
+test("registers the six read-only security tools, each taking organization", () => {
   const { registry } = harness();
   expect(registry.map((t) => t.name).sort()).toEqual([
+    "get_security_incident",
     "get_security_overview",
     "list_security_alerts",
     "list_security_events",
     "list_security_findings",
+    "list_security_incidents",
   ]);
   for (const t of registry) {
     expect(Object.keys(t.schema), `${t.name} must expose organization`).toContain("organization");
@@ -86,4 +92,55 @@ test("events pass every filter through and the overview takes none", async () =>
     "/tenants/T-ACME/security/events",
     "/tenants/T-ACME/security/overview",
   ]);
+});
+
+test("incidents ask for open ones unless state is all, and pass limit and cursor through", async () => {
+  const { registry, gets } = harness();
+  await tool(registry, "list_security_incidents").cb({ organization: "acme" });
+  await tool(registry, "list_security_incidents").cb({ organization: "acme", state: "all", limit: 10, cursor: "c9" });
+  expect(gets).toEqual([
+    "/tenants/T-ACME/security/incidents?state=open",
+    "/tenants/T-ACME/security/incidents?state=all&limit=10&cursor=c9",
+  ]);
+});
+
+test("incident limit is capped at 100 and state is open or all", () => {
+  const { registry } = harness();
+  const schema = tool(registry, "list_security_incidents").schema;
+  expect(schema.limit!.safeParse(100).success).toBe(true);
+  expect(schema.limit!.safeParse(101).success).toBe(false);
+  expect(schema.state!.safeParse("resolved").success).toBe(false);
+});
+
+test("get_security_incident returns the incident with its timeline", async () => {
+  const incident = { id: "I1", title: "Same SSH key used on 2 servers", alerts: [{ id: "A1" }] };
+  const timelineItems = [{ at: "2026-12-13T10:00:00Z", kind: "incident", title: "opened" }];
+  const { registry, gets } = harness((path) =>
+    path.endsWith("/timeline") ? { items: timelineItems } : incident,
+  );
+  const result = (await tool(registry, "get_security_incident").cb({
+    organization: "acme",
+    incident_id: "I1",
+  })) as { content: Array<{ text: string }> };
+  expect(gets.sort()).toEqual([
+    "/tenants/T-ACME/security/incidents/I1",
+    "/tenants/T-ACME/security/incidents/I1/timeline",
+  ]);
+  expect(JSON.parse(result.content[0]!.text)).toEqual({ ...incident, timeline: timelineItems });
+});
+
+test("get_security_incident reports an API failure as a tool error", async () => {
+  const { registry } = harness((path) => {
+    throw new NotFoundError("incident not found", path);
+  });
+  const result = (await tool(registry, "get_security_incident").cb({
+    organization: "acme",
+    incident_id: "nope",
+  })) as { isError?: boolean; content: Array<{ text: string }> };
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(result.content[0]!.text)).toMatchObject({
+    status: 404,
+    message: "incident not found",
+    path: "/tenants/T-ACME/security/incidents/nope",
+  });
 });

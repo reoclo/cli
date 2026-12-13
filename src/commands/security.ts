@@ -1,18 +1,22 @@
 // src/commands/security.ts
 //
-// Intrusion detection (Phase 1): what each server's runner reports about SSH
-// logins, suspicious processes, changed sensitive files and dangerous
-// configuration. Security alerts are ordinary alerts too, so `alerts ack` and
-// `alerts resolve` act on them; these commands read the security view.
+// Intrusion detection: what each server's runner reports about SSH logins,
+// suspicious processes, changed sensitive files and dangerous configuration,
+// and the incidents that tie alerts on several servers together. Security
+// alerts are ordinary alerts too, so `alerts ack` and `alerts resolve` act on
+// them; these commands read the security view.
 import type { Command } from "commander";
 import { bootstrap, requireTenantId } from "../client/bootstrap";
 import { requireCapability, withCompletion } from "../client/command-meta";
 import { ApiError, NotFoundError } from "../client/errors";
 import { resolveServer } from "../client/resolve";
-import { globalOutput, printList, resolveFormat } from "../ui/output";
+import { globalOutput, printList, printObject, resolveFormat, type OutputFormat } from "../ui/output";
 
 const CAPABILITY = "security:read";
 const LIMIT_MAX = 200;
+const INCIDENT_LIMIT_MAX = 100;
+const REPORT_FORMATS = ["markdown", "json"];
+const OUTPUT_FORMATS = ["text", "json", "yaml"];
 
 // Mirror the API's event kinds, evaluation outcomes and finding severities.
 export const EVENT_KINDS = [
@@ -34,15 +38,15 @@ interface Page<T> {
 }
 
 /** The security routes answer 403 or 404 when the organization's plan does not include intrusion detection. */
-async function withSecurityHint<T>(call: () => Promise<T>): Promise<T> {
+async function withSecurityHint<T>(
+  call: () => Promise<T>,
+  message = "intrusion detection is not available for this organization, or you cannot view servers",
+): Promise<T> {
   try {
     return await call();
   } catch (e) {
     if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
-      const notFound = new NotFoundError(
-        "intrusion detection is not available for this organization, or you cannot view servers",
-        e.path,
-      );
+      const notFound = new NotFoundError(message, e.path);
       notFound.hint = "Security events need the intrusion detection feature and runner 1.61.0 or later.";
       throw notFound;
     }
@@ -56,11 +60,11 @@ function usageError(message: string): Error {
   return e;
 }
 
-function parseLimit(raw: string | undefined): number | null {
+function parseLimit(raw: string | undefined, max = LIMIT_MAX): number | null {
   if (raw === undefined) return null;
   const limit = Number(raw);
-  if (!Number.isInteger(limit) || limit < 1 || limit > LIMIT_MAX) {
-    throw usageError(`invalid --limit '${raw}' (expected 1-${LIMIT_MAX})`);
+  if (!Number.isInteger(limit) || limit < 1 || limit > max) {
+    throw usageError(`invalid --limit '${raw}' (expected 1-${max})`);
   }
   return limit;
 }
@@ -94,6 +98,42 @@ function warnMore(fmt: string, page: Page<unknown>, what: string): void {
   if (fmt === "text" && page.next_cursor) {
     process.stderr.write(`showing the first ${page.items.length} ${what}; narrow with --server or raise --limit\n`);
   }
+}
+
+interface Incident {
+  id: string;
+  title: string;
+  severity: string;
+  state: string;
+  servers: Array<{ server_id: string; server_name: string | null }>;
+  keys: string[];
+  alert_count: number;
+  opened_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+  resolved_by_name: string | null;
+  resolution_note: string | null;
+  alerts?: Array<Record<string, unknown>>;
+}
+
+function serverNames(incident: Incident): string {
+  return incident.servers.map((s) => s.server_name ?? s.server_id).join(", ");
+}
+
+/** `--json` is `-o json` for this one command; otherwise the global format decides. */
+function formatFor(program: Command, json: boolean | undefined): OutputFormat {
+  return json ? "json" : resolveFormat(globalOutput(program));
+}
+
+/**
+ * Where `--report` writes. The root program owns `-o, --output <fmt>` and takes
+ * that flag wherever it appears, so `--output report.md` reaches us as a global
+ * "format" that is not one; treat it as the file. `--out` is the unambiguous spelling.
+ */
+function reportFile(program: Command, out: string | undefined): string | undefined {
+  if (out) return out;
+  const global = globalOutput(program);
+  return global !== undefined && !OUTPUT_FORMATS.includes(global) ? global : undefined;
 }
 
 export function registerSecurity(program: Command): void {
@@ -263,4 +303,152 @@ export function registerSecurity(program: Command): void {
   withCompletion(findingsCmd, {
     flags: { "--server": "servers", "--severity": { enum: FINDING_SEVERITIES } },
   });
+
+  const incidentsCmd = g
+    .command("incidents")
+    .description("incidents that tie security alerts on several servers together (open ones by default)")
+    .option("--all", "include resolved incidents")
+    .option("--limit <n>", `most incidents to list (max ${INCIDENT_LIMIT_MAX})`)
+    .option("--json", "print JSON, one incident per line (same as -o json)")
+    .action(async (opts: { all?: boolean; limit?: string; json?: boolean }) => {
+      const fmt = formatFor(program, opts.json);
+      const limit = parseLimit(opts.limit, INCIDENT_LIMIT_MAX);
+      const ctx = await bootstrap();
+      const tid = await requireTenantId(ctx);
+      const params = new URLSearchParams({ state: opts.all ? "all" : "open" });
+      if (limit !== null) params.set("limit", String(limit));
+      const page = await withSecurityHint(() =>
+        ctx.client.get<Page<Incident>>(`/tenants/${tid}/security/incidents${query(params)}`),
+      );
+      if (fmt !== "text") {
+        printList(page.items as unknown as Array<Record<string, unknown>>, [], fmt);
+        return;
+      }
+      printList(
+        page.items.map((i) => ({
+          id: i.id,
+          severity: i.severity,
+          state: i.state,
+          servers: serverNames(i),
+          alerts: i.alert_count,
+          title: i.title,
+          updated_at: i.updated_at,
+        })),
+        [
+          { key: "id", label: "ID" },
+          { key: "severity", label: "SEVERITY" },
+          { key: "state", label: "STATE" },
+          { key: "servers", label: "SERVERS" },
+          { key: "alerts", label: "ALERTS" },
+          { key: "title", label: "TITLE" },
+          { key: "updated_at", label: "UPDATED" },
+        ],
+        fmt,
+      );
+      warnMore(fmt, page, "incidents");
+    });
+  requireCapability(incidentsCmd, CAPABILITY);
+
+  const incidentCmd = g
+    .command("incident <id>")
+    .description("one incident with its servers, keys and member alerts; add --timeline or --report")
+    .option("--timeline", "print the incident's timeline in time order instead")
+    .option("--report <format>", `download the report (${REPORT_FORMATS.join("|")}); prints it unless --out is given`)
+    .option("--out <file>", "write the report to this file (-o <file> and --output <file> work too)")
+    .option("--json", "print JSON (same as -o json)")
+    .action(
+      async (
+        id: string,
+        opts: { timeline?: boolean; report?: string; out?: string; json?: boolean },
+      ) => {
+        if (opts.timeline && opts.report !== undefined) {
+          throw usageError("--timeline and --report cannot be combined");
+        }
+        if (opts.report !== undefined && !REPORT_FORMATS.includes(opts.report)) {
+          throw usageError(`invalid --report '${opts.report}' (expected ${REPORT_FORMATS.join(", ")})`);
+        }
+        if (opts.out !== undefined && opts.report === undefined) {
+          throw usageError("--out needs --report");
+        }
+        const fmt = formatFor(program, opts.json);
+        const file = opts.report !== undefined ? reportFile(program, opts.out) : undefined;
+        const ctx = await bootstrap();
+        const tid = await requireTenantId(ctx);
+        const base = `/tenants/${tid}/security/incidents/${encodeURIComponent(id)}`;
+        const notFound = `security incident '${id}' was not found, intrusion detection is not available for this organization, or you cannot view servers`;
+
+        if (opts.report !== undefined) {
+          const body = await withSecurityHint(
+            () => ctx.client.get<unknown>(`${base}/report?format=${opts.report}`),
+            notFound,
+          );
+          const text = typeof body === "string" ? body : JSON.stringify(body, null, 2);
+          const out = text.endsWith("\n") ? text : `${text}\n`;
+          if (file) {
+            await Bun.write(file, out);
+            process.stderr.write(`wrote ${file}\n`);
+          } else {
+            process.stdout.write(out);
+          }
+          return;
+        }
+
+        if (opts.timeline) {
+          const timeline = await withSecurityHint(
+            () => ctx.client.get<{ items: Array<Record<string, unknown>> }>(`${base}/timeline`),
+            notFound,
+          );
+          printList(
+            timeline.items,
+            [
+              { key: "at", label: "WHEN" },
+              { key: "kind", label: "KIND" },
+              { key: "server_name", label: "SERVER" },
+              { key: "severity", label: "SEVERITY" },
+              { key: "title", label: "TITLE" },
+              { key: "detail", label: "DETAIL" },
+            ],
+            fmt,
+          );
+          return;
+        }
+
+        const incident = await withSecurityHint(() => ctx.client.get<Incident>(base), notFound);
+        if (fmt !== "text") {
+          printObject(incident as unknown as Record<string, unknown>, fmt);
+          return;
+        }
+        printObject(
+          {
+            id: incident.id,
+            title: incident.title,
+            severity: incident.severity,
+            state: incident.state,
+            servers: serverNames(incident),
+            keys: incident.keys.join(", "),
+            alerts: incident.alert_count,
+            opened_at: incident.opened_at,
+            updated_at: incident.updated_at,
+            resolved_at: incident.resolved_at,
+            resolved_by: incident.resolved_by_name,
+            resolution_note: incident.resolution_note,
+          },
+          fmt,
+        );
+        process.stdout.write("\n");
+        printList(
+          incident.alerts ?? [],
+          [
+            { key: "id", label: "ALERT" },
+            { key: "severity", label: "SEVERITY" },
+            { key: "state", label: "STATE" },
+            { key: "alert_code", label: "CODE" },
+            { key: "server_name", label: "SERVER" },
+            { key: "fired_at", label: "FIRED" },
+          ],
+          fmt,
+        );
+      },
+    );
+  requireCapability(incidentCmd, CAPABILITY);
 }
