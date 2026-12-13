@@ -179,7 +179,7 @@ export function registerTestingTools(server: McpServer, ctx: McpRegistrationCont
     });
 
   tool("set_repository_tests",
-    "Enable or disable test runs for a repository (organization admins only). Enabling lets anyone who can push to the repository run commands on machines in the organization's cloud account, so enable it only when the user asked for it and trusts the repository.",
+    "Enable or disable test runs for a repository (organization admins only). Enabling lets anyone who can push to the repository run commands on the organization's test machines, so enable it only when the user asked for it and trusts the repository.",
     { repository, enabled: z.boolean().describe("true to allow test runs, false to stop new ones") },
     async ({ tenantId, client }, { repository: repo, enabled }) => {
       const found = await resolveTestRepository(client, tenantId, repo, noRemote);
