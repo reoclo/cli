@@ -72,6 +72,16 @@ export async function resolveServer(
   );
 }
 
+export async function resolveServerIds(
+  c: HttpClient,
+  tenantId: string,
+  refs: readonly string[],
+): Promise<string[]> {
+  const ids: string[] = [];
+  for (const ref of refs) ids.push(await resolveServer(c, tenantId, ref));
+  return ids;
+}
+
 export async function resolveApp(
   c: HttpClient,
   tenantId: string,

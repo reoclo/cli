@@ -1,13 +1,23 @@
 // src/commands/test-pools.ts
 import { Option, type Command } from "commander";
 import { bootstrap, requireTenantId } from "../client/bootstrap";
-import { EXIT } from "../client/exit-codes";
-import type { HttpClient } from "../client/http";
-import { exitError } from "../client/repo-deploy";
 import {
+  checkNewPool,
+  checkPoolEdit,
+  checkServerCount,
   hasStorageChanges,
   listRegistryCredentials,
+  MODE_FIXED,
+  parsePoolMode,
+  POOL_LOCATION,
+  POOL_SERVER_TYPE,
+  POOL_SLUG,
+  poolModeLabel,
+  poolServerSlugs,
   poolStorageBody,
+  requireSettings,
+  resolvePoolCredential,
+  resolvePoolServers,
   resolveRegistryCredentials,
   resolveTestPool,
   type StorageChanges,
@@ -17,29 +27,21 @@ import {
   type TestVariable,
 } from "../client/testing";
 import type { PaginatedResponse } from "../client/types";
-import type { Server } from "../client/types";
 import { globalOutput, printList, printMutation, printObject, resolveFormat, type OutputFormat } from "../ui/output";
 import { confirmOrExit } from "../ui/prompt";
 import { formatMinor, parseMoney } from "../util/ephemeral-pool";
 import { badUsage, parseEnum, parseIntFlag } from "../util/parse-flag";
 import { parseLimit, parseOffset } from "../util/parse-limit";
 import { parseUnsetKeys, parseVariables } from "../util/test-vars";
-import { resolveServerIds } from "./build-pools";
 
 const HARD_LIMIT = 100;
 const PROVIDERS = ["hetzner", "aws"] as const;
 const MARKETS = ["on_demand", "spot"] as const;
-// An always-on pool is `persistent` in the API.
-const MODES = ["ephemeral", "persistent", "always-on"] as const;
-const MAX_POOL_SERVERS = 50;
 // What an always-on pool does not have: its machines are your own servers.
 const CLOUD_FIELDS = [
   "provider", "cloud_credential_id", "location", "server_type", "fallback_server_types", "arch", "market", "image", "stock_image",
   "volume_gb", "max_machines", "live_machines", "monthly_budget_cents", "budget_currency", "month_cost_cents", "month_cost_mixed_currency",
 ] as const;
-const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const LOCATION = /^[a-z0-9-]{1,50}$/;
-const SERVER_TYPE = /^[a-z][a-z0-9.-]{1,49}$/;
 const STOCK_IMAGE = /^[a-z0-9.-]{1,80}$/;
 const CURRENCY = /^[A-Z]{3}$/;
 
@@ -71,8 +73,6 @@ interface PoolFlags {
   cacheRetention?: string;
   artifactRetention?: string;
 }
-
-interface CloudCredential { id: string; label: string; provider: string }
 
 const collect = (val: string, prev: string[]): string[] => [...prev, val];
 
@@ -113,31 +113,14 @@ function storageChanges(f: PoolFlags): StorageChanges {
   };
 }
 
-/** The pool's mode in the API's words; `always-on` is the dashboard's name for `persistent`. */
-function parseMode(raw: string | undefined): "ephemeral" | "persistent" {
-  return parseEnum(raw ?? "ephemeral", MODES, "--mode") === "ephemeral" ? "ephemeral" : "persistent";
-}
-
-const modeLabel = (mode: string | undefined): string => (mode === "persistent" ? "always-on" : "ephemeral");
-
-function checkServerCount(f: PoolFlags): void {
-  if (f.server.length > MAX_POOL_SERVERS) throw badUsage(`at most ${MAX_POOL_SERVERS} --server values`);
-}
-
-/** Servers by slug, name or id, each id once and in the order given. */
-async function resolveMembers(client: HttpClient, tid: string, refs: string[]): Promise<string[]> {
-  return [...new Set(await resolveServerIds(client, tid, refs))];
-}
-
-/** An always-on pool takes no cloud settings or budget; say which flag is wrong before calling the API. */
-function rejectCloudFlags(f: PoolFlags): void {
-  const given = ([
+/** The cloud flags the caller passed, which an always-on pool refuses. */
+function cloudFlagsGiven(f: PoolFlags): string[] {
+  return ([
     ["--provider", f.provider], ["--credential", f.credential], ["--location", f.location], ["--server-type", f.serverType],
     ["--fallback-type", f.fallbackType.length > 0 ? f.fallbackType : undefined], ["--arch", f.arch], ["--market", f.market],
     ["--image", f.image], ["--stock-image", f.stockImage], ["--volume", f.volume], ["--max-machines", f.maxMachines],
     ["--budget", f.budget], ["--budget-currency", f.budgetCurrency],
   ] as const).filter(([, value]) => value !== undefined).map(([flag]) => flag);
-  if (given.length > 0) throw badUsage(`${given.join(", ")}: an always-on pool runs jobs on your own servers and takes no cloud settings or budget`);
 }
 
 function matching(raw: string, pattern: RegExp, flag: string): string {
@@ -148,11 +131,11 @@ function matching(raw: string, pattern: RegExp, flag: string): string {
 function poolFields(f: PoolFlags): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   if (f.name !== undefined) body["name"] = f.name;
-  if (f.location !== undefined) body["location"] = matching(f.location, LOCATION, "--location");
-  if (f.serverType !== undefined) body["server_type"] = matching(f.serverType, SERVER_TYPE, "--server-type");
+  if (f.location !== undefined) body["location"] = matching(f.location, POOL_LOCATION, "--location");
+  if (f.serverType !== undefined) body["server_type"] = matching(f.serverType, POOL_SERVER_TYPE, "--server-type");
   if (f.fallbackType.length > 0) {
     if (f.fallbackType.length > 10) throw badUsage("at most 10 --fallback-type values");
-    body["fallback_server_types"] = f.fallbackType.map((t) => matching(t, SERVER_TYPE, "--fallback-type"));
+    body["fallback_server_types"] = f.fallbackType.map((t) => matching(t, POOL_SERVER_TYPE, "--fallback-type"));
   }
   if (f.arch !== undefined) body["arch"] = parseEnum(f.arch, ["amd64", "arm64"] as const, "--arch");
   if (f.market !== undefined) body["market"] = parseEnum(f.market, MARKETS, "--market");
@@ -164,17 +147,6 @@ function poolFields(f: PoolFlags): Record<string, unknown> {
   if (f.budget !== undefined) body["monthly_budget_cents"] = parseMoney(f.budget, "--budget");
   if (f.budgetCurrency !== undefined) body["budget_currency"] = matching(f.budgetCurrency.toUpperCase(), CURRENCY, "--budget-currency");
   return body;
-}
-
-async function resolveCredential(client: HttpClient, tid: string, ref: string, provider: string | undefined): Promise<CloudCredential> {
-  const all = await client.get<CloudCredential[]>(`/tenants/${tid}/cloud-credentials`);
-  const matches = all.filter(
-    (c) => (c.id === ref || c.label === ref) && (provider === undefined || c.provider === provider) && c.provider !== "cloudflare",
-  );
-  const [only] = matches;
-  if (matches.length === 1 && only) return only;
-  if (matches.length > 1) throw badUsage(`credential '${ref}' matches several providers; pass --provider hetzner or aws`);
-  throw exitError(`${provider ?? "cloud"} credential '${ref}' not found`, EXIT.NOT_FOUND);
 }
 
 function describeVariables(vars: TestVariable[]): string {
@@ -197,14 +169,8 @@ function poolRow(p: TestPool, fmt: OutputFormat): Record<string, unknown> {
     type: p.mode === "persistent" ? "-" : `${p.server_type} ${p.location}`,
     machines: `${p.live_machines}/${p.max_machines}`,
     budget: formatMinor(p.monthly_budget_cents, p.budget_currency),
-    ...(fmt === "text" ? { mode: modeLabel(p.mode), provider: p.provider ?? "-" } : {}),
+    ...(fmt === "text" ? { mode: poolModeLabel(p.mode), provider: p.provider ?? "-" } : {}),
   };
-}
-
-/** A pool's servers by slug, so the table names what `--server` takes. */
-async function describeServers(client: HttpClient, tid: string, ids: string[]): Promise<string> {
-  const slugs = new Map((await client.get<Server[]>(`/tenants/${tid}/servers/`)).map((s) => [s.id, s.slug]));
-  return ids.map((id) => slugs.get(id) ?? id).join(", ");
 }
 
 export function registerTestPools(program: Command): void {
@@ -253,15 +219,15 @@ export function registerTestPools(program: Command): void {
       const names = new Map((registryIds?.length ? await listRegistryCredentials(ctx.client, tid) : []).map((c) => [c.id, c.name]));
       const shared = { variables: describeVariables(pool.variables), storage: describeStorage(pool.storage), registries: describeRegistries(registryIds, names) };
       if (pool.mode !== "persistent") {
-        printObject({ ...rest, mode: modeLabel(pool.mode), ...shared }, fmt);
+        printObject({ ...rest, mode: poolModeLabel(pool.mode), ...shared }, fmt);
         return;
       }
       const members = Object.fromEntries(Object.entries(rest).filter(([key]) => !(CLOUD_FIELDS as readonly string[]).includes(key)));
       printObject(
         {
           ...members,
-          mode: modeLabel(pool.mode),
-          servers: await describeServers(ctx.client, tid, serverIds),
+          mode: poolModeLabel(pool.mode),
+          servers: (await poolServerSlugs(ctx.client, tid, serverIds)).join(", "),
           busy: `${pool.live_machines} of ${serverIds.length}`,
           ...shared,
         },
@@ -288,19 +254,11 @@ Examples:
 `,
     )
     .action(async (opts: PoolFlags & { name: string; slug?: string }) => {
-    const mode = parseMode(opts.mode);
-    if (mode === "persistent") {
-      if (opts.server.length === 0) throw badUsage("at least one --server is required for an always-on pool");
-      checkServerCount(opts);
-      rejectCloudFlags(opts);
-    } else {
-      if (opts.server.length > 0) throw badUsage("--server is for always-on pools; an ephemeral pool creates its machines on demand");
-      for (const [flag, value] of [["--credential", opts.credential], ["--location", opts.location], ["--server-type", opts.serverType]] as const) {
-        if (value === undefined) throw badUsage(`${flag} is required`);
-      }
-    }
+    const mode = parsePoolMode(opts.mode);
+    checkNewPool(mode, opts.server.length, cloudFlagsGiven(opts), "--server");
+    if (mode === "ephemeral") requireSettings([["--credential", opts.credential], ["--location", opts.location], ["--server-type", opts.serverType]]);
     const provider = opts.provider === undefined ? undefined : parseEnum(opts.provider, PROVIDERS, "--provider");
-    const slug = opts.slug === undefined ? undefined : matching(opts.slug, SLUG, "--slug");
+    const slug = opts.slug === undefined ? undefined : matching(opts.slug, POOL_SLUG, "--slug");
     const fields = poolFields(opts);
     const variables = parseVariables(opts.var, opts.secret);
     const storage = storageChanges(opts);
@@ -308,8 +266,8 @@ Examples:
     const tid = await requireTenantId(ctx);
     const placement =
       mode === "persistent"
-        ? { mode, server_ids: await resolveMembers(ctx.client, tid, opts.server) }
-        : await resolveCredential(ctx.client, tid, opts.credential ?? "", provider).then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
+        ? { mode, server_ids: await resolvePoolServers(ctx.client, tid, opts.server) }
+        : await resolvePoolCredential(ctx.client, tid, opts.credential ?? "", provider, "--provider").then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
     if (opts.registry.length > 0) fields["registry_credential_ids"] = await resolveRegistryCredentials(ctx.client, tid, opts.registry);
     const body = {
       ...fields,
@@ -333,8 +291,8 @@ Examples:
       .option("--no-storage", "remove the pool's bucket (jobs with a cache or artifacts then cannot run)")
       .option("--no-registries", "remove every registry credential from the pool"),
   ).action(async (ref: string, opts: PoolFlags & { unsetVar: string[]; storage: boolean; registries: boolean }) => {
-    if (opts.mode !== undefined) throw badUsage("a pool's mode is set when it is created and cannot change; create a new pool instead");
-    checkServerCount(opts);
+    if (opts.mode !== undefined) throw badUsage(MODE_FIXED);
+    checkServerCount(opts.server.length, "--server");
     const fields = poolFields(opts);
     const set = parseVariables(opts.var, opts.secret);
     const unset = parseUnsetKeys(opts.unsetVar, set);
@@ -353,14 +311,10 @@ Examples:
     const tid = await requireTenantId(ctx);
     const id = await resolveTestPool(ctx.client, tid, ref);
     const current = await ctx.client.get<TestPool>(`/tenants/${tid}/test-pools/${id}`);
-    if (current.mode === "persistent") {
-      rejectCloudFlags(opts);
-    } else if (opts.server.length > 0) {
-      throw badUsage("--server is for always-on pools; this pool is ephemeral and creates its machines on demand");
-    }
-    if (opts.server.length > 0) fields["server_ids"] = await resolveMembers(ctx.client, tid, opts.server);
+    checkPoolEdit(current.mode, opts.server.length, cloudFlagsGiven(opts), "--server");
+    if (opts.server.length > 0) fields["server_ids"] = await resolvePoolServers(ctx.client, tid, opts.server);
     if (opts.credential !== undefined) {
-      fields["cloud_credential_id"] = (await resolveCredential(ctx.client, tid, opts.credential, current.provider ?? undefined)).id;
+      fields["cloud_credential_id"] = (await resolvePoolCredential(ctx.client, tid, opts.credential, current.provider ?? undefined, "--provider")).id;
     }
     if (!opts.storage) fields["storage"] = null;
     if (changesRegistries) fields["registry_credential_ids"] = opts.registries ? await resolveRegistryCredentials(ctx.client, tid, opts.registry) : [];

@@ -4,7 +4,7 @@ import { bootstrap, requireTenantId } from "../client/bootstrap";
 import { withCompletion } from "../client/command-meta";
 import { EXIT } from "../client/exit-codes";
 import type { HttpClient } from "../client/http";
-import { isUuid, resolveServer } from "../client/resolve";
+import { isUuid, resolveServerIds } from "../client/resolve";
 import type { PaginatedResponse } from "../client/types";
 import { globalOutput, printList, printMutation, printObject, resolveFormat } from "../ui/output";
 import { promptYesNo } from "../ui/prompt";
@@ -68,16 +68,6 @@ export async function resolveBuildPool(
   ) as Error & { exitCode: number };
   e.exitCode = EXIT.NOT_FOUND;
   throw e;
-}
-
-export async function resolveServerIds(
-  client: HttpClient,
-  tenantId: string,
-  refs: string[],
-): Promise<string[]> {
-  const ids: string[] = [];
-  for (const ref of refs) ids.push(await resolveServer(client, tenantId, ref));
-  return ids;
 }
 
 export function registerBuildPools(program: Command): void {
