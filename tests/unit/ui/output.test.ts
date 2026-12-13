@@ -1,6 +1,13 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { Command } from "commander";
-import { globalOutput, printList, printMutation, resolveFormat } from "../../../src/ui/output";
+import { load, loadAll } from "js-yaml";
+import {
+  globalOutput,
+  printList,
+  printMutation,
+  printObject,
+  resolveFormat,
+} from "../../../src/ui/output";
 
 test("resolveFormat respects explicit flag", () => {
   expect(resolveFormat("json")).toBe("json");
@@ -146,5 +153,123 @@ describe("printList ORIGIN column (apps ls container_origin)", () => {
     const legacyBlock = captured.split("---\n")[3] ?? "";
     expect(legacyBlock).toContain("slug: legacy-app");
     expect(legacyBlock).not.toContain("container_origin");
+  });
+});
+
+// Strings that are not safe as plain YAML scalars must come back from a real
+// YAML parser exactly as written, as map values, list items and map keys.
+describe("yaml output round-trips awkward strings", () => {
+  const origWrite = process.stdout.write.bind(process.stdout);
+  let captured: string;
+
+  const awkward = [
+    '/usr/sbin/postfix connected to 203.0.113.9:25. Alerted by rule "Mail: external", v5.',
+    "Mail: external",
+    "ends with colon:",
+    "value # not a comment",
+    "-dash",
+    "- list item",
+    "?question",
+    ":colon",
+    "[flow",
+    "{map",
+    "*alias",
+    "&anchor",
+    "!tag",
+    "|literal",
+    ">folded",
+    "'single' and \"double\"",
+    "%directive",
+    "@at",
+    "`tick",
+    "#comment",
+    "trailing space ",
+    " leading space",
+    "line one\nline two",
+    "tab\there",
+    "back\\slash",
+    "separator\u2028here",
+    "true",
+    "False",
+    "yes",
+    "off",
+    "null",
+    "~",
+    "1.5",
+    "42",
+    "0x1F",
+    ".inf",
+    "1:30:00",
+    "2026-12-13",
+    "2026-12-13T10:00:00Z",
+    "",
+    "plain text stays plain",
+    "/usr/sbin/postfix",
+    "203.0.113.9:25",
+    "caf\u00e9 \u2713",
+  ];
+
+  beforeEach(() => {
+    captured = "";
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (process.stdout.write as any) = (chunk: unknown): boolean => {
+      captured += typeof chunk === "string" ? chunk : Buffer.from(chunk as Buffer).toString();
+      return true;
+    };
+  });
+
+  afterEach(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (process.stdout.write as any) = origWrite;
+  });
+
+  test("every value round-trips as a map value", () => {
+    for (const value of awkward) {
+      captured = "";
+      printObject({ summary: value }, "yaml");
+      expect(load(captured)).toEqual({ summary: value });
+    }
+  });
+
+  test("every value round-trips as a list item", () => {
+    printObject({ summary_lines: awkward }, "yaml");
+    expect(load(captured)).toEqual({ summary_lines: awkward });
+  });
+
+  test("every value round-trips as a map key", () => {
+    for (const key of awkward) {
+      captured = "";
+      printObject({ [key]: "v", nested: { [key]: [1] }, empty: { [key]: null } }, "yaml");
+      expect(load(captured)).toEqual({
+        [key]: "v",
+        nested: { [key]: [1] },
+        empty: { [key]: null },
+      });
+    }
+  });
+
+  test("printList documents carry the review's rule-name event summary", () => {
+    const lines = [
+      "/usr/sbin/postfix connected to 203.0.113.9:25.",
+      'Alerted by rule "Mail: external", v5.',
+    ];
+    const event = {
+      summary: lines.join(" "),
+      summary_lines: lines,
+      evaluation: { rule: "Mail: external", version: 5 },
+    };
+    printList([event, event], ["summary"], "yaml");
+    expect(loadAll(captured)).toEqual([event, event]);
+  });
+
+  test("numbers, booleans and null keep their plain output", () => {
+    printObject({ count: 3, ratio: 1.5, ok: true, off: false, nothing: null }, "yaml");
+    expect(captured).toBe('count: 3\nratio: 1.5\nok: true\n"off": false\nnothing:\n');
+    expect(load(captured)).toEqual({ count: 3, ratio: 1.5, ok: true, off: false, nothing: null });
+  });
+
+  test("safe strings stay plain", () => {
+    printObject({ id: "abc-123", path: "/usr/sbin/postfix", text: "plain text" }, "yaml");
+    expect(captured).toBe("id: abc-123\npath: /usr/sbin/postfix\ntext: plain text\n");
   });
 });
