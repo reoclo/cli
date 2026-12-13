@@ -4,11 +4,12 @@
 // `test-pools` and `tests` commands and by the MCP tools.
 import type { ApiClient } from "./api-client";
 import { EXIT } from "./exit-codes";
-import { isUuid } from "./resolve";
+import type { HttpClient } from "./http";
+import { isUuid, resolveServerIds } from "./resolve";
 import { exitError, listRepositories } from "./repo-deploy";
-import type { PaginatedResponse } from "./types";
+import type { PaginatedResponse, Server } from "./types";
 import { parseGitRemote } from "../util/git-remote";
-import { badUsage } from "../util/parse-flag";
+import { badUsage, parseEnum } from "../util/parse-flag";
 
 export const RUN_STATES = ["queued", "running", "passed", "failed", "cancelling", "cancelled", "errored"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -148,6 +149,91 @@ export async function poolStorageBody(
 
 export function hasStorageChanges(changes: StorageChanges): boolean {
   return Object.values(changes).some((value) => value !== undefined);
+}
+
+// An always-on pool is `persistent` in the API.
+export const POOL_MODES = ["ephemeral", "persistent", "always-on"] as const;
+export type PoolMode = "ephemeral" | "persistent";
+export const MAX_POOL_SERVERS = 50;
+export const POOL_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const POOL_LOCATION = /^[a-z0-9-]{1,50}$/;
+export const POOL_SERVER_TYPE = /^[a-z][a-z0-9.-]{1,49}$/;
+export const MODE_FIXED = "a pool's mode is set when it is created and cannot change; create a new pool instead";
+
+/** The pool's mode in the API's words; `always-on` is the dashboard's name for `persistent`. */
+export function parsePoolMode(raw: string | undefined): PoolMode {
+  return parseEnum(raw ?? "ephemeral", POOL_MODES, "--mode") === "ephemeral" ? "ephemeral" : "persistent";
+}
+
+export const poolModeLabel = (mode: string | undefined): string => (mode === "persistent" ? "always-on" : "ephemeral");
+
+/** `input` is how the caller names the servers: a flag on the command line, a field in a tool. */
+export function checkServerCount(count: number, input: string): void {
+  if (count > MAX_POOL_SERVERS) throw badUsage(`at most ${MAX_POOL_SERVERS} ${input} values`);
+}
+
+/** Each setting a pool needs but the caller left out, named. */
+export function requireSettings(settings: ReadonlyArray<readonly [name: string, value: unknown]>): void {
+  for (const [name, value] of settings) {
+    if (value === undefined) throw badUsage(`${name} is required`);
+  }
+}
+
+/** An always-on pool takes no cloud settings or budget; say which ones are wrong before calling the API. */
+function rejectCloudSettings(given: readonly string[]): void {
+  if (given.length > 0) throw badUsage(`${given.join(", ")}: an always-on pool runs jobs on your own servers and takes no cloud settings or budget`);
+}
+
+function rejectServers(input: string, existing: boolean): never {
+  throw badUsage(`${input} is for always-on pools; ${existing ? "this pool is ephemeral and creates" : "an ephemeral pool creates"} its machines on demand`);
+}
+
+/** The rules for a new pool: always-on needs 1 to 50 servers and no cloud settings, ephemeral takes no servers. */
+export function checkNewPool(mode: PoolMode, servers: number, cloudGiven: readonly string[], input: string): void {
+  if (mode === "ephemeral") {
+    if (servers > 0) rejectServers(input, false);
+    return;
+  }
+  if (servers === 0) throw badUsage(`at least one ${input} is required for an always-on pool`);
+  checkServerCount(servers, input);
+  rejectCloudSettings(cloudGiven);
+}
+
+/** The rules for changing a pool whose current mode is known (the mode itself cannot change). */
+export function checkPoolEdit(mode: string | undefined, servers: number, cloudGiven: readonly string[], input: string): void {
+  if (mode === "persistent") rejectCloudSettings(cloudGiven);
+  else if (servers > 0) rejectServers(input, true);
+}
+
+/** Server ids for slugs, names or ids, each id once and in the order given. */
+export async function resolvePoolServers(client: HttpClient, tid: string, refs: readonly string[]): Promise<string[]> {
+  return [...new Set(await resolveServerIds(client, tid, refs))];
+}
+
+/** A pool's servers by slug, so a result names what `servers` takes. */
+export async function poolServerSlugs(client: HttpClient, tid: string, ids: readonly string[]): Promise<string[]> {
+  const slugs = new Map((await client.get<Server[]>(`/tenants/${tid}/servers/`)).map((s) => [s.id, s.slug]));
+  return ids.map((id) => slugs.get(id) ?? id);
+}
+
+interface CloudCredential { id: string; label: string; provider: string }
+
+/** The AWS or Hetzner credential for a label or id; `providerInput` names the provider setting in the error. */
+export async function resolvePoolCredential(
+  client: ApiClient,
+  tid: string,
+  ref: string,
+  provider: string | undefined,
+  providerInput: string,
+): Promise<CloudCredential> {
+  const all = await client.get<CloudCredential[]>(`/tenants/${tid}/cloud-credentials`);
+  const matches = all.filter(
+    (c) => (c.id === ref || c.label === ref) && (provider === undefined || c.provider === provider) && c.provider !== "cloudflare",
+  );
+  const [only] = matches;
+  if (matches.length === 1 && only) return only;
+  if (matches.length > 1) throw badUsage(`credential '${ref}' matches several providers; pass ${providerInput} hetzner or aws`);
+  throw exitError(`${provider ?? "cloud"} credential '${ref}' not found`, EXIT.NOT_FOUND);
 }
 
 export interface TestMachine {

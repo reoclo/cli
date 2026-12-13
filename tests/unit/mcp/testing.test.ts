@@ -12,9 +12,16 @@ const JOB_ID = "33333333-3333-3333-3333-333333333333";
 const REPO_ID = "11111111-1111-1111-1111-111111111111";
 const POOL_ID = "44444444-4444-4444-4444-444444444444";
 const STORE_ID = "55555555-5555-5555-5555-555555555555";
+const SERVER_A = "66666666-6666-6666-6666-666666666666";
+const SERVER_B = "77777777-7777-7777-7777-777777777777";
+const CREDENTIAL_ID = "88888888-8888-8888-8888-888888888888";
+const ALWAYS_ON = { id: POOL_ID, slug: "ci", mode: "persistent", server_ids: [SERVER_A], provider: null, server_type: null };
 const BUCKET = { credential_id: STORE_ID, credential_name: "r2", region: "auto", bucket: "ci-cache", prefix: "flow", cache_retention_days: 7, artifact_retention_days: 30 };
 
-function harness(pool: Record<string, unknown> = { id: POOL_ID }): { registry: Registered[]; api: FakeApi } {
+function harness(
+  pool: Record<string, unknown> = { id: POOL_ID },
+  listed: Array<Record<string, unknown>> = [{ id: POOL_ID, slug: "ci", name: "CI" }],
+): { registry: Registered[]; api: FakeApi } {
   const registry: Registered[] = [];
   const server = {
     tool(name: string, ...rest: unknown[]) {
@@ -23,7 +30,13 @@ function harness(pool: Record<string, unknown> = { id: POOL_ID }): { registry: R
   };
   const api = new FakeApi()
     .on("GET", `/tenants/${T}/repositories/`, { items: [{ id: REPO_ID, full_name: "acme/web", name: "web" }] })
-    .on("GET", `/tenants/${T}/test-pools`, { items: [{ id: POOL_ID, slug: "ci", name: "CI" }], total: 1, skip: 0, limit: 100 })
+    .on("GET", `/tenants/${T}/test-pools`, { items: listed, total: listed.length, skip: 0, limit: 100 })
+    .on("POST", `/tenants/${T}/test-pools`, (req) => ({ id: POOL_ID, ...(req.body as object) }))
+    .on("GET", `/tenants/${T}/servers/`, [
+      { id: SERVER_A, slug: "build-1", name: "Build 1" },
+      { id: SERVER_B, slug: "build-2", name: "Build 2" },
+    ])
+    .on("GET", `/tenants/${T}/cloud-credentials`, [{ id: CREDENTIAL_ID, label: "hetzner-main", provider: "hetzner" }])
     .on("GET", `/tenants/${T}/test-pools/${POOL_ID}`, pool)
     .on("PATCH", `/tenants/${T}/test-pools/${POOL_ID}`, (req) => ({ id: POOL_ID, ...(req.body as object) }))
     .on("GET", `/tenants/${T}/storage-credentials`, { items: [{ id: STORE_ID, name: "r2" }], total: 1, skip: 0, limit: 100 })
@@ -57,6 +70,7 @@ const call = (registry: Registered[], name: string, args: Record<string, unknown
 test("the test server tools are registered", () => {
   expect(harness().registry.map((t) => t.name).sort()).toEqual([
     "cancel_test_run",
+    "create_test_pool",
     "get_test_job_logs",
     "get_test_pool",
     "get_test_run",
@@ -170,4 +184,83 @@ test("validate_test_file posts the name and the file text", async () => {
     { name: "unit", content: "version: 1\n" },
     { name: "unit", content: "version: 1\n", repository_id: REPO_ID },
   ]);
+});
+
+const POOLS = `/tenants/${T}/test-pools`;
+const bodies = (api: FakeApi, method: "POST" | "PATCH", path: string): unknown[] => api.calls(method, path).map((r) => r.body);
+const message = (result: { content: Array<{ text: string }> }): string => result.content[0]?.text ?? "";
+
+test("create_test_pool makes an always-on pool from server slugs and ids, each server once", async () => {
+  const { registry, api } = harness();
+  const result = await call(registry, "create_test_pool", { name: "CI", mode: "always-on", servers: ["build-1", "build-2", SERVER_A], job_time_limit_minutes: 30 });
+  expect(result.isError).toBeUndefined();
+  expect(bodies(api, "POST", POOLS)).toEqual([{ name: "CI", job_time_limit_minutes: 30, mode: "persistent", server_ids: [SERVER_A, SERVER_B], variables: [] }]);
+  await call(registry, "create_test_pool", { name: "CI", mode: "persistent", servers: [SERVER_B] });
+  expect(bodies(api, "POST", POOLS)[1]).toMatchObject({ mode: "persistent", server_ids: [SERVER_B] });
+});
+
+test("create_test_pool makes an ephemeral pool from a credential, with no mode sent", async () => {
+  const { registry, api } = harness();
+  await call(registry, "create_test_pool", { name: "CI", slug: "ci-hz", credential: "hetzner-main", location: "fsn1", server_type: "cx33", max_machines: 3 });
+  expect(bodies(api, "POST", POOLS)).toEqual([
+    { name: "CI", slug: "ci-hz", location: "fsn1", server_type: "cx33", max_machines: 3, provider: "hetzner", cloud_credential_id: CREDENTIAL_ID, variables: [] },
+  ]);
+});
+
+test("create_test_pool refuses a bad always-on request before any call", async () => {
+  const { registry, api } = harness();
+  const none = await call(registry, "create_test_pool", { name: "CI", mode: "always-on" });
+  expect(none.isError).toBe(true);
+  expect(message(none)).toContain("at least one server is required for an always-on pool");
+  const many = await call(registry, "create_test_pool", { name: "CI", mode: "always-on", servers: Array.from({ length: 51 }, (_, i) => `s${i}`) });
+  expect(message(many)).toContain("at most 50 server values");
+  const cloud = await call(registry, "create_test_pool", { name: "CI", mode: "always-on", servers: ["build-1"], credential: "c", location: "fsn1", market: "spot" });
+  expect(message(cloud)).toContain("credential, location, market: an always-on pool runs jobs on your own servers and takes no cloud settings or budget");
+  expect(api.requests).toHaveLength(0);
+});
+
+test("create_test_pool refuses servers on an ephemeral pool and a missing cloud field", async () => {
+  const { registry, api } = harness();
+  const base = { name: "CI", credential: "hetzner-main", location: "fsn1", server_type: "cx33" };
+  for (const mode of [undefined, "ephemeral"]) {
+    const refused = await call(registry, "create_test_pool", { ...base, mode, servers: ["build-1"] });
+    expect(refused.isError).toBe(true);
+    expect(message(refused)).toContain("server is for always-on pools; an ephemeral pool creates its machines on demand");
+  }
+  const missing = await call(registry, "create_test_pool", { name: "CI", location: "fsn1", server_type: "cx33" });
+  expect(message(missing)).toContain("credential is required");
+  expect(api.requests).toHaveLength(0);
+});
+
+test("update_test_pool replaces the servers of an always-on pool", async () => {
+  const { registry, api } = harness(ALWAYS_ON);
+  const result = await call(registry, "update_test_pool", { pool: "ci", servers: ["build-2", "build-1"], name: "CI always-on" });
+  expect(result.isError).toBeUndefined();
+  expect(bodies(api, "PATCH", `${POOLS}/${POOL_ID}`)).toEqual([{ name: "CI always-on", server_ids: [SERVER_B, SERVER_A] }]);
+});
+
+test("update_test_pool refuses a mode, servers on an ephemeral pool, and cloud fields on an always-on pool", async () => {
+  const ephemeral = harness();
+  const mode = await call(ephemeral.registry, "update_test_pool", { pool: "ci", mode: "always-on" });
+  expect(message(mode)).toContain("a pool's mode is set when it is created and cannot change; create a new pool instead");
+  const servers = await call(ephemeral.registry, "update_test_pool", { pool: "ci", servers: ["build-1"] });
+  expect(message(servers)).toContain("server is for always-on pools; this pool is ephemeral and creates its machines on demand");
+  const many = await call(ephemeral.registry, "update_test_pool", { pool: "ci", servers: Array.from({ length: 51 }, (_, i) => `s${i}`) });
+  expect(message(many)).toContain("at most 50 server values");
+  expect(ephemeral.api.calls("PATCH", `${POOLS}/${POOL_ID}`)).toHaveLength(0);
+
+  const always = harness(ALWAYS_ON);
+  const cloud = await call(always.registry, "update_test_pool", { pool: "ci", server_type: "cx33", max_machines: 4, name: "x" });
+  expect(message(cloud)).toContain("server_type, max_machines: an always-on pool runs jobs on your own servers and takes no cloud settings or budget");
+  expect(always.api.calls("PATCH", `${POOLS}/${POOL_ID}`)).toHaveLength(0);
+});
+
+test("list_test_pools and get_test_pool carry the mode and the servers, get also their slugs", async () => {
+  const { registry } = harness(ALWAYS_ON, [ALWAYS_ON, { id: "other", slug: "cloud", mode: "ephemeral", server_ids: [] }]);
+  const list = JSON.parse(message(await call(registry, "list_test_pools", {}))) as { items: Array<Record<string, unknown>> };
+  expect(list.items.map((p) => [p["mode"], p["server_ids"]])).toEqual([["persistent", [SERVER_A]], ["ephemeral", []]]);
+  const got = JSON.parse(message(await call(registry, "get_test_pool", { pool: "ci" }))) as Record<string, unknown>;
+  expect(got).toMatchObject({ mode: "persistent", server_ids: [SERVER_A], server_slugs: ["build-1"] });
+  const cloud = harness({ id: POOL_ID, slug: "ci", mode: "ephemeral" });
+  expect(JSON.parse(message(await call(cloud.registry, "get_test_pool", { pool: "ci" })))).not.toHaveProperty("server_slugs");
 });

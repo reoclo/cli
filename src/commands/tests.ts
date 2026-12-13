@@ -31,7 +31,7 @@ const REPO_HELP = "linked repository (owner/name or id; default: the git origin 
 const RUNS_HARD_LIMIT = 200;
 const DETACHED_EXIT = 130;
 const TRUST_WARNING = (repo: string): string =>
-  `Anyone who can push to ${repo} will be able to run commands on machines in your cloud account. Reoclo records who enabled this.`;
+  `Anyone who can push to ${repo} will be able to run commands on your test machines. Reoclo records who enabled this.`;
 
 const collect = (value: string, previous: string[]): string[] => [...previous, value];
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
