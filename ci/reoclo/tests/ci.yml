@@ -29,8 +29,16 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -qq -y --no-install-recommends build-essential ca-certificates curl git python3 >/dev/null
-          curl -fsSL --retry 4 --retry-all-errors "https://go.dev/dl/go1.23.5.linux-$(dpkg --print-architecture).tar.gz" -o /tmp/go.tar.gz
-          tar -C /usr/local -xzf /tmp/go.tar.gz
+          # dl.google.com sometimes answers 404 to the CI pool's Hetzner addresses. Fall back
+          # to Debian's Go, which builds wireguard-go too (modules come from proxy.golang.org).
+          if curl -fsSL --retry 2 --retry-all-errors "https://go.dev/dl/go1.23.5.linux-$(dpkg --print-architecture).tar.gz" -o /tmp/go.tar.gz; then
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+          else
+            echo "go.dev download refused; using Debian's golang-1.24"
+            apt-get install -qq -y --no-install-recommends golang-1.24-go >/dev/null
+            ln -s /usr/lib/go-1.24 /usr/local/go
+          fi
+          /usr/local/go/bin/go version
       - name: Install dependencies
         run: bun install --frozen-lockfile
       # One bun process per file: mock.module() and REOCLO_CACHE_DIR state leak
