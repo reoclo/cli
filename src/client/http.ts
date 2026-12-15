@@ -40,6 +40,16 @@ export interface HttpClientOptions {
 
 const CONNECTION_RETRIES = 2;
 
+/** The API marks a 403 that a cloud provider refused, not Reoclo, with this header: the
+ *  credential's own policy at the provider denied the call. Refreshing Reoclo capabilities
+ *  cannot change that answer, and sending again would repeat the refused provider call. */
+const CLOUD_ERROR_CODE_HEADER = "x-cloud-error-code";
+const PROVIDER_PERMISSION_DENIED = "provider_permission_denied";
+
+function isProviderPermissionDenial(res: Response): boolean {
+  return res.headers.get(CLOUD_ERROR_CODE_HEADER) === PROVIDER_PERMISSION_DENIED;
+}
+
 /** A request body sent as-is with its own content type instead of as JSON. */
 export class RawBody {
   constructor(
@@ -207,7 +217,12 @@ export class HttpClient {
     // and both are idempotent, so a second send cannot apply anything twice.
     // The second send can succeed when a permission changed in between
     // (platform capabilities are cached server-side for up to 60 s).
-    if (res.status === 403 && path !== "/auth/me/capabilities") {
+    // A cloud provider's policy denial is final and is returned as it is.
+    if (
+      res.status === 403 &&
+      path !== "/auth/me/capabilities" &&
+      !isProviderPermissionDenial(res)
+    ) {
       try {
         const capsRes = await this.doFetch("GET", "/auth/me/capabilities");
         if (capsRes.ok) {
