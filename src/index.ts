@@ -50,6 +50,7 @@ import { registerApi } from "./commands/api";
 import { registerGroups } from "./commands/groups";
 import { registerProxy } from "./commands/proxy";
 import { registerBuildPools } from "./commands/build-pools";
+import { registerFirewalls } from "./commands/firewalls";
 import { registerBuilds } from "./commands/builds";
 import { registerStorageCredentials } from "./commands/storage-credentials";
 import { registerTestPools } from "./commands/test-pools";
@@ -156,6 +157,7 @@ if (import.meta.main) {
   registerApi(program);
   registerGroups(program);
   registerProxy(program);
+  registerFirewalls(program);
   registerBuildPools(program);
   registerBuilds(program);
   registerTestPools(program);

@@ -216,26 +216,6 @@ export async function poolServerSlugs(client: HttpClient, tid: string, ids: read
   return ids.map((id) => slugs.get(id) ?? id);
 }
 
-interface CloudCredential { id: string; label: string; provider: string }
-
-/** The AWS or Hetzner credential for a label or id; `providerInput` names the provider setting in the error. */
-export async function resolvePoolCredential(
-  client: ApiClient,
-  tid: string,
-  ref: string,
-  provider: string | undefined,
-  providerInput: string,
-): Promise<CloudCredential> {
-  const all = await client.get<CloudCredential[]>(`/tenants/${tid}/cloud-credentials`);
-  const matches = all.filter(
-    (c) => (c.id === ref || c.label === ref) && (provider === undefined || c.provider === provider) && c.provider !== "cloudflare",
-  );
-  const [only] = matches;
-  if (matches.length === 1 && only) return only;
-  if (matches.length > 1) throw badUsage(`credential '${ref}' matches several providers; pass ${providerInput} hetzner or aws`);
-  throw exitError(`${provider ?? "cloud"} credential '${ref}' not found`, EXIT.NOT_FOUND);
-}
-
 export interface TestMachine {
   id: string;
   state: string;

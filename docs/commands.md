@@ -38,6 +38,7 @@ Commands:
   status-pages            manage status pages
   exec                    run a command on a server
   proxy                   manage a server's managed proxy
+  firewalls               manage provider firewalls: Hetzner Cloud firewalls and AWS security groups
   shell                   open an interactive shell on a server
   tunnel                  forward / reverse TCP and UDP tunnels
   profile                 manage named profiles
