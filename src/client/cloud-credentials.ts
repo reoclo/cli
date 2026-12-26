@@ -1,7 +1,7 @@
 // src/client/cloud-credentials.ts
 //
 // AWS and Hetzner credentials by label or id, for the commands that act in a
-// tenant's own cloud account: test pools and provider firewalls.
+// tenant's own cloud account: build pools, test pools and provider firewalls.
 import type { ApiClient } from "./api-client";
 import { EXIT } from "./exit-codes";
 import { exitError } from "./repo-deploy";
