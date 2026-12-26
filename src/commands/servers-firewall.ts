@@ -39,6 +39,10 @@ export function explainFirewallConflict(error: unknown, server: string): ApiErro
 
 interface ShowOpts { upstreamOnly?: boolean; machineOnly?: boolean }
 
+// The API's reasons a server's provider firewalls cannot be read: no cloud link or no credential
+// for it (400), an inactive credential (409), a provider Reoclo does not manage firewalls for (422).
+const UNREADABLE_UPSTREAM: ReadonlySet<number> = new Set([400, 409, 422]);
+
 function printMachineText(server: string, fw: MachineFirewall): void {
   const defaults = [
     fw.default_incoming ? `incoming ${fw.default_incoming}` : null,
@@ -90,8 +94,8 @@ export function registerServersFirewall(program: Command, serversGroup: Command)
           try {
             return await ctx.client.get<ServerCloudFirewalls>(`${base}/cloud/firewalls`);
           } catch (error: unknown) {
-            if (!(error instanceof ApiError) || error.status !== 400) throw error;
-            notes.push(`upstream firewalls: none to show, '${server}' has no cloud provider link`);
+            if (!(error instanceof ApiError) || !UNREADABLE_UPSTREAM.has(error.status)) throw error;
+            notes.push(`upstream firewalls: not shown. ${error.message}`);
             return null;
           }
         };

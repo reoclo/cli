@@ -95,17 +95,85 @@ function normalizePort(raw: string, fail: Fail): string | null {
   return first === last ? String(first) : `${first}-${last}`;
 }
 
-/** An address or CIDR block; a bare address becomes its one-address block, as the API stores it. */
-function normalizeCidr(raw: string, fail: Fail): string {
+interface Block {
+  text: string;
+  version: 4 | 6;
+  network: bigint;
+  prefix: number;
+}
+
+const ipv4Value = (address: string): bigint =>
+  address.split(".").reduce((n, octet) => (n << 8n) | BigInt(Number(octet)), 0n);
+
+function ipv6Value(address: string): bigint {
+  let text = address.toLowerCase();
+  const lastColon = text.lastIndexOf(":");
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const v4 = ipv4Value(tail);
+    text = `${text.slice(0, lastColon + 1)}${(v4 >> 16n).toString(16)}:${(v4 & 0xffffn).toString(16)}`;
+  }
+  const [head = "", rest] = text.split("::");
+  const left = head === "" ? [] : head.split(":");
+  const right = rest === undefined || rest === "" ? [] : rest.split(":");
+  const fill = rest === undefined ? [] : Array<string>(8 - left.length - right.length).fill("0");
+  return [...left, ...fill, ...right].reduce((n, hextet) => (n << 16n) | BigInt(parseInt(hextet, 16)), 0n);
+}
+
+const formatIpv4 = (n: bigint): string => [24n, 16n, 8n, 0n].map((shift) => String((n >> shift) & 255n)).join(".");
+
+/** RFC 5952, as the API writes it: lowercase, no leading zeros, the first longest run of two or
+ *  more zero groups as `::`. */
+function formatIpv6(n: bigint): string {
+  const hextets = Array.from({ length: 8 }, (_, i) => ((n >> BigInt((7 - i) * 16)) & 0xffffn).toString(16));
+  let best = -1;
+  let bestLength = 1;
+  for (let i = 0; i < 8; ) {
+    let j = i;
+    while (j < 8 && hextets[j] === "0") j++;
+    if (j - i > bestLength) [best, bestLength] = [i, j - i];
+    i = j === i ? i + 1 : j;
+  }
+  if (best === -1) return hextets.join(":");
+  return `${hextets.slice(0, best).join(":")}::${hextets.slice(best + bestLength).join(":")}`;
+}
+
+/** An address or CIDR block as the API stores it: host bits cleared, a bare address as its
+ *  one-address block, IPv6 written in its canonical form. */
+function toBlock(raw: string, fail: Fail): Block {
   const [address = "", prefix, extra] = raw.trim().split("/");
-  const family = isIP(address);
+  const family = address.includes("%") ? 0 : isIP(address);
   const max = family === 4 ? 32 : 128;
   const bits = prefix === undefined ? max : Number(prefix);
   if (family === 0 || extra !== undefined || (prefix !== undefined && !/^\d{1,3}$/.test(prefix)) || bits > max) {
     fail(`'${raw}' is not an IP address or a CIDR block such as 10.0.0.0/8`);
   }
-  return `${address}/${bits}`;
+  const version = family === 4 ? 4 : 6;
+  const value = version === 4 ? ipv4Value(address) : ipv6Value(address);
+  const hostBits = BigInt(max - bits);
+  const network = (value >> hostBits) << hostBits;
+  const text = `${version === 4 ? formatIpv4(network) : formatIpv6(network)}/${bits}`;
+  return { text, version, network, prefix: bits };
 }
+
+const normalizeCidr = (raw: string, fail: Fail): string => toBlock(raw, fail).text;
+
+/** Each block once, IPv4 first, then by address and prefix: the order the API returns. */
+function canonicalAddresses(addresses: readonly string[], fail: Fail): string[] {
+  const blocks = new Map(addresses.map((a) => toBlock(a, fail)).map((b) => [b.text, b]));
+  return [...blocks.values()]
+    .sort(
+      (a, b) =>
+        a.version - b.version ||
+        (a.network < b.network ? -1 : a.network > b.network ? 1 : 0) ||
+        a.prefix - b.prefix,
+    )
+    .map((b) => b.text);
+}
+
+const rejectStoredAddress: Fail = (reason) => {
+  throw new Error(`the API returned an address the CLI cannot read: ${reason}`);
+};
 
 /** Check an address or CIDR flag value, such as `--from`. */
 export function checkAddress(raw: string, flag: string): string {
@@ -126,7 +194,7 @@ function buildRule(fields: RuleFields, fail: Fail): CloudFirewallRule {
   const takesPort = fields.protocol === "tcp" || fields.protocol === "udp";
   if (!takesPort && fields.port != null) fail("only tcp and udp rules take a port");
   if (fields.addresses.length === 0) fail("a rule needs at least one address");
-  const addresses = [...new Set(fields.addresses.map((a) => normalizeCidr(a, fail)))];
+  const addresses = canonicalAddresses(fields.addresses, fail);
   return {
     direction: fields.direction,
     protocol: fields.protocol,
@@ -202,13 +270,16 @@ export function addRules(current: readonly CloudFirewallRule[], added: readonly 
   return added.reduce<CloudFirewallRule[]>((rules, rule) => {
     const at = rules.findIndex((r) => sameTraffic(r, rule));
     if (at === -1) return [...rules, rule];
-    return rules.map((r, i) => (i === at ? { ...r, addresses: [...new Set([...r.addresses, ...rule.addresses])] } : r));
+    return rules.map((r, i) =>
+      i === at ? { ...r, addresses: canonicalAddresses([...r.addresses, ...rule.addresses], rejectStoredAddress) } : r,
+    );
   }, [...current]);
 }
 
 /** `rules rm`: take the given addresses off every rule for the same traffic and drop a rule left with
  *  none. An address no such rule admits is an error, so a typo never reads as done. */
 export function removeRules(current: readonly CloudFirewallRule[], removed: readonly CloudFirewallRule[]): CloudFirewallRule[] {
+  const stored = current.map((r) => ({ ...r, addresses: canonicalAddresses(r.addresses, rejectStoredAddress) }));
   return removed.reduce<CloudFirewallRule[]>((rules, rule) => {
     const matching = rules.filter((r) => sameTraffic(r, rule));
     const missing = rule.addresses.filter((a) => !matching.some((r) => r.addresses.includes(a)));
@@ -225,7 +296,7 @@ export function removeRules(current: readonly CloudFirewallRule[], removed: read
       const left = r.addresses.filter((a) => !rule.addresses.includes(a));
       return left.length === 0 ? [] : [{ ...r, addresses: left }];
     });
-  }, [...current]);
+  }, stored);
 }
 
 const UFW_PORTS = /^\d{1,5}([:-]\d{1,5})?(,\d{1,5}([:-]\d{1,5})?)*$/;

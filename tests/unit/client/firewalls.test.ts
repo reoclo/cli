@@ -36,6 +36,9 @@ describe("parseRuleSpec", () => {
     ["out:any@0.0.0.0/0,::/0", rule({ direction: "out", protocol: "any", port: null })],
     ["in:udp:1-65535@203.0.113.9", rule({ protocol: "udp", port: null, addresses: ["203.0.113.9/32"] })],
     ["in:tcp:443-443@2001:db8::/32,2001:db8::/32", rule({ port: "443", addresses: ["2001:db8::/32"] })],
+    ["in:tcp:22@::/0,10.0.0.1/8,192.0.2.7", rule({ addresses: ["10.0.0.0/8", "192.0.2.7/32", "::/0"] })],
+    ["in:tcp:22@2001:DB8:0:0:0:0:0:1", rule({ addresses: ["2001:db8::1/128"] })],
+    ["in:tcp:22@2001:db8:0:1:0:0:0:1,2001:db8:1::abcd/64", rule({ addresses: ["2001:db8:0:1::1/128", "2001:db8:1::/64"] })],
   ])("%s", (spec, expected) => {
     expect(parseRuleSpec(spec)).toEqual(expected);
   });
@@ -99,6 +102,11 @@ describe("addRules", () => {
     ]);
   });
 
+  test("keeps the merged addresses in the API's order, IPv4 first", () => {
+    const current = [rule({ addresses: ["::/0"] })];
+    expect(addRules(current, [parseRuleSpec("in:tcp:22@10.0.0.0/8")])).toEqual([rule({ addresses: ["10.0.0.0/8", "::/0"] })]);
+  });
+
   test("leaves the input untouched", () => {
     const current = [rule({ addresses: ["10.0.0.0/8"] })];
     addRules(current, [rule({})]);
@@ -107,13 +115,18 @@ describe("addRules", () => {
 });
 
 describe("removeRules", () => {
-  const ssh = rule({ addresses: ["0.0.0.0/0", "::/0", "10.0.0.0/8"] });
+  const ssh = rule({ addresses: ["0.0.0.0/0", "10.0.0.0/8", "::/0"] });
   const https = rule({ port: "443" });
   const outbound = rule({ direction: "out", protocol: "any", port: null, addresses: ["10.0.0.0/8"] });
   const current = [ssh, https, outbound];
 
   test("takes the given addresses off and keeps the rest of the rule", () => {
     expect(removeRules(current, [rule({})])).toEqual([rule({ addresses: ["10.0.0.0/8"] }), https, outbound]);
+  });
+
+  test("matches a block however it was typed", () => {
+    const stored = [rule({ addresses: ["10.0.0.0/8", "2001:db8::/32"] })];
+    expect(removeRules(stored, [parseRuleSpec("in:tcp:22@10.0.0.1/8,2001:0DB8:0:0::/32")])).toEqual([]);
   });
 
   test("drops a rule left with no addresses", () => {
@@ -123,7 +136,7 @@ describe("removeRules", () => {
   test("an address no rule for that traffic admits exits 5 and names what is admitted", () => {
     const remove = (): unknown => removeRules(current, [rule({ addresses: ["192.168.0.0/16"] })]);
     expect(exitCodeOf(remove)).toBe(5);
-    expect(remove).toThrow("no inbound tcp 22 rule admits 192.168.0.0/16. That traffic is admitted from 0.0.0.0/0, ::/0, 10.0.0.0/8");
+    expect(remove).toThrow("no inbound tcp 22 rule admits 192.168.0.0/16. That traffic is admitted from 0.0.0.0/0, 10.0.0.0/8, ::/0");
     expect(() => removeRules(current, [rule({ protocol: "udp" })])).toThrow("no inbound udp 22 rule admits 0.0.0.0/0, ::/0");
   });
 });

@@ -160,7 +160,7 @@ test("firewalls rules add merges into the current rules and puts the whole set",
     path: `${FWS}/1234/rules`,
     body: {
       rules: [
-        { ...ssh, addresses: ["0.0.0.0/0", "::/0", "10.0.0.0/8"] },
+        { ...ssh, addresses: ["0.0.0.0/0", "10.0.0.0/8", "::/0"] },
         { direction: "in", protocol: "udp", port: "51820", addresses: ["0.0.0.0/0", "::/0"], description: null },
       ],
     },
@@ -242,11 +242,19 @@ test("servers firewall show skips a layer it cannot read, and the JSON keeps bot
   });
   const text = await cli(["-o", "text", "servers", "firewall", "show", "web-1"]);
   expect(text.code).toBe(0);
-  expect(text.out).toContain("upstream firewalls: none to show, 'web-1' has no cloud provider link");
+  expect(text.out).toContain("upstream firewalls: not shown. server has no cloud provider");
   expect(text.out).toContain("machine firewall: the machine firewall is read and changed through the runner");
   const json = await cli(["-o", "json", "servers", "firewall", "show", "web-1"]);
   expect(JSON.parse(json.out)).toEqual({ upstream: null, machine: null });
-  expect(json.err).toContain("no cloud provider link");
+  expect(json.err).toContain("server has no cloud provider");
+});
+
+test("servers firewall show notes a provider whose firewalls Reoclo does not manage", async () => {
+  serve({ [`GET ${SERVER}/cloud/firewalls`]: () => conflict("Reoclo does not manage digitalocean firewalls yet.", 422) });
+  const r = await cli(["-o", "text", "servers", "firewall", "show", "web-1"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("upstream firewalls: not shown. Reoclo does not manage digitalocean firewalls yet.");
+  expect(r.out).toContain("machine firewall (ufw): active");
 });
 
 test("servers firewall show passes other errors through", async () => {
