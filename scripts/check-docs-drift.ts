@@ -36,6 +36,7 @@ const COMMANDS = [
   "domains",
   "env",
   "exec",
+  "firewalls",
   "groups",
   "hosts",
   "keyring",

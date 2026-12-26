@@ -17,7 +17,7 @@ import {
   hasEphemeralFlags,
   type EphemeralFlags,
 } from "../util/ephemeral-pool";
-import { registerBuildPoolCosts, resolveCloudCredential } from "./build-pools-costs";
+import { cloudCredentialId, registerBuildPoolCosts } from "./build-pools-costs";
 
 const HARD_LIMIT = 100;
 const MAX_CONCURRENT_RANGE = { min: 1, max: 16 } as const;
@@ -43,7 +43,7 @@ type PoolFlags = EphemeralFlags & { name?: string; server: string[]; maxConcurre
 async function ephemeralBody(client: HttpClient, tenantId: string, opts: PoolFlags): Promise<Record<string, unknown>> {
   const body = ephemeralFields(opts);
   if (opts.cloudCredential !== undefined) {
-    body["cloud_credential_id"] = await resolveCloudCredential(client, tenantId, opts.cloudCredential);
+    body["cloud_credential_id"] = await cloudCredentialId(client, tenantId, opts.cloudCredential);
   }
   return body;
 }

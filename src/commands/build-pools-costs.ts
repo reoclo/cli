@@ -5,10 +5,9 @@
 import { readFileSync, statSync } from "node:fs";
 import type { Command } from "commander";
 import { bootstrap, requireTenantId } from "../client/bootstrap";
+import { findCloudCredential } from "../client/cloud-credentials";
 import { NotFoundError } from "../client/errors";
-import { EXIT } from "../client/exit-codes";
 import type { HttpClient } from "../client/http";
-import { isUuid } from "../client/resolve";
 import type { PaginatedResponse } from "../client/types";
 import { globalOutput, printList, printObject, resolveFormat } from "../ui/output";
 import { budgetLevel, formatHourly, formatMinor, RATE_SCALE } from "../util/ephemeral-pool";
@@ -18,7 +17,6 @@ import { resolveBuildPool } from "./build-pools";
 
 const MAX_STATEMENT_BYTES = 1024 * 1024;
 
-interface CloudCredential { id: string; label: string; provider: string; scope: string }
 interface CostSummary {
   currency: string; net_minor_units: number; gross_minor_units: number | null;
   forecast_net_minor_units: number; forecast_gross_minor_units: number | null;
@@ -55,14 +53,9 @@ export async function costRoute<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function resolveCloudCredential(client: HttpClient, tenantId: string, idOrLabel: string): Promise<string> {
-  if (isUuid(idOrLabel)) return idOrLabel;
-  const all = await client.get<CloudCredential[]>(`/tenants/${tenantId}/cloud-credentials`);
-  const found = all.find((c) => c.label === idOrLabel && c.provider === "hetzner");
-  if (found) return found.id;
-  const e = new Error(`hetzner credential '${idOrLabel}' not found`) as Error & { exitCode: number };
-  e.exitCode = EXIT.NOT_FOUND;
-  throw e;
+/** The id of the cloud credential a pool or statement names, by label or id. */
+export async function cloudCredentialId(client: HttpClient, tenantId: string, idOrLabel: string): Promise<string> {
+  return (await findCloudCredential(client, tenantId, idOrLabel, { ambiguous: "pass its id instead" })).id;
 }
 
 function priceSource(e: Estimate): string {
@@ -118,7 +111,7 @@ export function registerBuildPoolCosts(g: Command, program: Command): void {
       const params = new URLSearchParams();
       if (pool !== undefined) params.set("pool_id", await resolveBuildPool(ctx.client, tid, pool));
       else {
-        params.set("cloud_credential_id", await resolveCloudCredential(ctx.client, tid, opts.cloudCredential ?? ""));
+        params.set("cloud_credential_id", await cloudCredentialId(ctx.client, tid, opts.cloudCredential ?? ""));
         params.set("location", opts.location ?? "");
       }
       if (opts.serverType) params.set("server_type", opts.serverType);
@@ -210,7 +203,7 @@ export function registerBuildPoolCosts(g: Command, program: Command): void {
       const fmt = resolveFormat(globalOutput(program));
       const ctx = await bootstrap();
       const tid = await requireTenantId(ctx);
-      const params = new URLSearchParams({ cloud_credential_id: await resolveCloudCredential(ctx.client, tid, opts.cloudCredential), month: opts.month });
+      const params = new URLSearchParams({ cloud_credential_id: await cloudCredentialId(ctx.client, tid, opts.cloudCredential), month: opts.month });
       const r = await costRoute(() => ctx.client.postRaw<Reconciliation>(`/tenants/${tid}/build-costs/reconciliations?${params}`, data, "text/csv"));
       if (fmt !== "text") return printObject(r as unknown as Record<string, unknown>, fmt);
       process.stdout.write(`${r.month}: ${r.matches.length} matched, ${r.unmatched_lines.length} unmatched (difference = statement minus estimate)\n`);

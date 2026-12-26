@@ -16,7 +16,6 @@ import {
   poolServerSlugs,
   poolStorageBody,
   requireSettings,
-  resolvePoolCredential,
   resolvePoolServers,
   resolveRegistryCredentials,
   resolveTestPool,
@@ -26,6 +25,7 @@ import {
   type TestPoolStorage,
   type TestVariable,
 } from "../client/testing";
+import { findCloudCredential } from "../client/cloud-credentials";
 import type { PaginatedResponse } from "../client/types";
 import { globalOutput, printList, printMutation, printObject, resolveFormat, type OutputFormat } from "../ui/output";
 import { confirmOrExit } from "../ui/prompt";
@@ -267,7 +267,7 @@ Examples:
     const placement =
       mode === "persistent"
         ? { mode, server_ids: await resolvePoolServers(ctx.client, tid, opts.server) }
-        : await resolvePoolCredential(ctx.client, tid, opts.credential ?? "", provider, "--provider").then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
+        : await findCloudCredential(ctx.client, tid, opts.credential ?? "", { provider, ambiguous: "pass --provider hetzner or aws" }).then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
     if (opts.registry.length > 0) fields["registry_credential_ids"] = await resolveRegistryCredentials(ctx.client, tid, opts.registry);
     const body = {
       ...fields,
@@ -314,7 +314,7 @@ Examples:
     checkPoolEdit(current.mode, opts.server.length, cloudFlagsGiven(opts), "--server");
     if (opts.server.length > 0) fields["server_ids"] = await resolvePoolServers(ctx.client, tid, opts.server);
     if (opts.credential !== undefined) {
-      fields["cloud_credential_id"] = (await resolvePoolCredential(ctx.client, tid, opts.credential, current.provider ?? undefined, "--provider")).id;
+      fields["cloud_credential_id"] = (await findCloudCredential(ctx.client, tid, opts.credential, { provider: current.provider ?? undefined, ambiguous: "pass --provider hetzner or aws" })).id;
     }
     if (!opts.storage) fields["storage"] = null;
     if (changesRegistries) fields["registry_credential_ids"] = opts.registries ? await resolveRegistryCredentials(ctx.client, tid, opts.registry) : [];

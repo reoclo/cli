@@ -5,6 +5,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { findCloudCredential } from "../../client/cloud-credentials";
 import { exitError } from "../../client/repo-deploy";
 import { EXIT } from "../../client/exit-codes";
 import { LimitSchema } from "../../client/enums";
@@ -21,7 +22,6 @@ import {
   poolServerSlugs,
   poolStorageBody,
   requireSettings,
-  resolvePoolCredential,
   resolvePoolServers,
   resolveTestPool,
   resolveTestRepository,
@@ -130,7 +130,7 @@ export function registerTestingTools(server: McpServer, ctx: McpRegistrationCont
       const placement =
         mode === "persistent"
           ? { mode, server_ids: await resolvePoolServers(client, tenantId, refs ?? []) }
-          : await resolvePoolCredential(client, tenantId, credential ?? "", provider, "provider").then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
+          : await findCloudCredential(client, tenantId, credential ?? "", { provider, ambiguous: "pass provider hetzner or aws" }).then((c) => ({ provider: c.provider, cloud_credential_id: c.id }));
       return client.post(`/tenants/${tenantId}/test-pools`, {
         ...present({ name, slug, location, server_type, market: args.market, max_machines: args.max_machines, job_time_limit_minutes: args.job_time_limit_minutes, volume_gb: args.volume_gb }),
         ...placement,
