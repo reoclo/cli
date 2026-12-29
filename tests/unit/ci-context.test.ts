@@ -33,6 +33,28 @@ describe("detectCiContext", () => {
     expect(ci.scmServerUrl).toBe("https://git.boxpositron.dev");
   });
 
+  test("GitLab CI maps CI_* vars and exposes the job token", () => {
+    const ci = detectCiContext({
+      GITLAB_CI: "true",
+      CI: "true",
+      CI_PROJECT_PATH: "acme/platform/api",
+      CI_PIPELINE_SOURCE: "push",
+      CI_JOB_NAME: "deploy",
+      GITLAB_USER_LOGIN: "dev",
+      CI_COMMIT_SHA: "abc123",
+      CI_COMMIT_REF_NAME: "main",
+      CI_PIPELINE_ID: "99",
+      CI_SERVER_URL: "https://gitlab.example.com",
+      CI_JOB_TOKEN: "job-token",
+    });
+    expect(ci.runContext.provider).toBe("gitlab_ci");
+    expect(ci.runContext.repository).toBe("acme/platform/api");
+    expect(ci.runContext.workflow).toBe("deploy");
+    expect(ci.runId).toBe("99");
+    expect(ci.scmServerUrl).toBe("https://gitlab.example.com");
+    expect(ci.jobToken).toBe("job-token");
+  });
+
   test("Woodpecker maps CI_* vars and derives scmServerUrl from clone URL", () => {
     const ci = detectCiContext({
       CI: "woodpecker",

@@ -20,6 +20,12 @@ describe("buildCloneUrl", () => {
     );
   });
 
+  test("a GitLab job token is sent with the gitlab-ci-token username", () => {
+    expect(
+      buildCloneUrl("https://gitlab.example.com", "acme/platform/api", "job-token", "gitlab-ci-token"),
+    ).toBe("https://gitlab-ci-token:job-token@gitlab.example.com/acme/platform/api.git");
+  });
+
   test("empty serverUrl falls back to github.com", () => {
     expect(buildCloneUrl("", "acme/app", "")).toBe("https://github.com/acme/app.git");
   });

@@ -1,7 +1,7 @@
 /** CI/CD context metadata for the automation API audit trail. Mirrors the
  *  api `RunContext` schema (provider is a free-form string). */
 export interface RunContext {
-  provider: string; // github_actions | gitea_actions | woodpecker | cli
+  provider: string; // github_actions | gitea_actions | gitlab_ci | woodpecker | cli
   repository: string;
   workflow: string;
   trigger: string;
@@ -17,7 +17,13 @@ export interface CiContext {
   /** Origin of the SCM host hosting the repo, e.g. "https://github.com" or
    *  "https://git.boxpositron.dev". Empty string when undeterminable. */
   scmServerUrl: string;
+  /** GitLab's CI_JOB_TOKEN: it can clone the pipeline's own project for the
+   *  length of the job, but only with the username `gitlab-ci-token`. */
+  jobToken?: string;
 }
+
+/** The git username GitLab requires alongside a CI_JOB_TOKEN. */
+export const GITLAB_JOB_TOKEN_USERNAME = "gitlab-ci-token";
 
 type Env = Record<string, string | undefined>;
 
@@ -42,6 +48,22 @@ export function detectCiContext(env: Env = process.env): CiContext {
   }
   if (env.GITHUB_ACTIONS === "true") {
     return githubShaped(env, "github_actions");
+  }
+  if (env.GITLAB_CI === "true") {
+    return {
+      runContext: {
+        provider: "gitlab_ci",
+        repository: env.CI_PROJECT_PATH ?? "",
+        workflow: env.CI_PIPELINE_NAME || env.CI_JOB_NAME || "",
+        trigger: env.CI_PIPELINE_SOURCE ?? "",
+        actor: env.GITLAB_USER_LOGIN ?? "",
+        sha: env.CI_COMMIT_SHA,
+        ref: env.CI_COMMIT_REF_NAME,
+      },
+      runId: env.CI_PIPELINE_ID,
+      scmServerUrl: originOf(env.CI_SERVER_URL),
+      jobToken: env.CI_JOB_TOKEN || undefined,
+    };
   }
   if (env.CI === "woodpecker" || env.WOODPECKER === "true") {
     return {

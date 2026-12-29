@@ -55,22 +55,26 @@ export function registerGitProviderTools(
 
   server.tool(
     "create_git_provider",
-    "Create a new tenant-scoped Gitea git provider. Other provider types (e.g. GitHub) and platform-scoped providers must be configured outside this tool. Optional `api_url`, `webhook_secret`, `config`, and `allowed_organizations` fields are not exposed here: use the REST API directly if you need them.",
+    "Create a new tenant-scoped Gitea, Forgejo or GitLab git provider, connected with the tenant's own OAuth application. GitHub (which uses the GitHub App) and platform-scoped providers must be configured outside this tool. Optional `api_url`, `webhook_secret`, `config`, and `allowed_organizations` fields are not exposed here: use the REST API directly if you need them.",
     {
       ...ctx.orgParam,
+      provider_type: z
+        .enum(["gitea", "forgejo", "gitlab"])
+        .default("gitea")
+        .describe("Forge type: gitea, forgejo, or gitlab (gitlab.com or self-managed)"),
       name: z.string().min(2).max(100).describe("Display name for the git provider"),
       slug: z.string().min(2).max(50).regex(/^[a-z0-9-]+$/, "lowercase letters, digits, hyphens only").describe("URL-safe identifier for the provider"),
-      instance_url: z.string().url().max(500).describe("Base URL of the Gitea instance"),
+      instance_url: z.string().url().max(500).describe("Base URL of the instance, for example https://gitlab.com"),
       oauth_client_id: z.string().optional().describe("OAuth application client ID"),
       oauth_client_secret: z.string().optional().describe("OAuth application client secret"),
     },
-    async ({ name, slug, instance_url, oauth_client_id, oauth_client_secret, ...args }) => {
+    async ({ provider_type, name, slug, instance_url, oauth_client_id, oauth_client_secret, ...args }) => {
       try {
         const { tenantId, client } = await ctx.resolveOrg(args.organization);
         const created = await client.post(
           `/tenants/${tenantId}/git-providers`,
           {
-            provider_type: "gitea",
+            provider_type,
             scope: "tenant",
             name,
             slug,
